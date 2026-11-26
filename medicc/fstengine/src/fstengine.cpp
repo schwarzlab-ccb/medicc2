@@ -12,6 +12,8 @@
 
 #include "types.hpp"
 #include "fst_operations.hpp"
+#include "astar.hpp"
+#include "pair_filter.hpp"
 #include "search.hpp"
 #include "messages.hpp"
 #include "scoring.hpp"
@@ -56,6 +58,19 @@ static Model load_model(const char *path) {
     }
     if (m.a.NumStates() == 0 || m.ad.NumStates() == 0)
         throw std::runtime_error("Model file has no A or AD");
+    // a_even: the states of A, but only the arcs that read an even copy number or X
+    // (label = CN + 1, X = 10)
+    for (int q = 0; q < m.a.NumStates(); ++q)
+        m.a_even.AddState();
+    m.a_even.SetStart(m.a.Start());
+    for (int q = 0; q < m.a.NumStates(); ++q) {
+        m.a_even.SetFinal(q, m.a.Final(q));
+        for (fst::ArcIterator<Vec> it(m.a, q); !it.Done(); it.Next()) {
+            auto a = it.Value();
+            if (a.ilabel == 10 || (a.ilabel - 1) % 2 == 0)
+                m.a_even.AddArc(q, a);
+        }
+    }
     return m;
 }
 
@@ -136,5 +151,6 @@ double fstengine_score(void *m, const char *x, const char *y, int directed) {
 // Release the score cache of this handle (the scheduler calls it after each matrix row).
 void fstengine_clear(void *m) {
     static_cast<Model *>(m)->chromosome_scores.clear();
+    static_cast<Model *>(m)->suffix_cache.clear();
 }
 }

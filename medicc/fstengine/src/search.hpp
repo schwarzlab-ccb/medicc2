@@ -9,12 +9,22 @@
 // cannot lead to a better one. The test is strictly ">": a state with equal cost
 // can still lead to another, equally good answer.
 #include "fst_operations.hpp"
+#include "astar.hpp"
+#include "pair_filter.hpp"
 
 // Queue order: smaller distance first. 'distance' is the vector ShortestDistance fills.
 struct Priority {
     const std::vector<W> *distance;
+    const Heuristic *heuristic;
+    double value(int s) const {
+        return (*distance)[s].Value() + (heuristic ? (*heuristic)(s) : 0);
+    }
     bool operator()(int a, int b) const {
-        return (*distance)[a].Value() < (*distance)[b].Value();
+        double x = value(a), y = value(b);
+        if (x != y)
+            return x < y;
+        // Equal g + h: prefer the state with the larger g (closer to the end); all ties are kept
+        return (*distance)[a].Value() > (*distance)[b].Value();
     }
 };
 
@@ -22,7 +32,13 @@ class BoundQueue : public fst::ShortestFirstQueue<int, Priority> {
     using Base = fst::ShortestFirstQueue<int, Priority>;
     const Fst &graph;
     const std::vector<W> &distance;
+    const Heuristic *heuristic;
     bool ties; // true: keep every optimal path; false: the cost alone is enough
+    ComposeBudget *budget;
+    double priority() const {
+        int s = Base::Head();
+        return distance[s].Value() + (heuristic ? (*heuristic)(s) : 0);
+    }
 
 public:
     double best; // starts at the cap, then the best complete answer found
@@ -30,15 +46,17 @@ public:
     std::vector<int> settled;
 
     // constructor in C++
-    BoundQueue(const Fst &f, const std::vector<W> &d, double cap, bool all)
-        : Base(Priority{&d}), graph(f), distance(d), ties(all), best(cap) {}
+    BoundQueue(const Fst &f, const std::vector<W> &d, double cap, bool all, const Heuristic *h,
+                ComposeBudget *context = nullptr)
+        : Base(Priority{&d, h}), graph(f), distance(d), heuristic(h), ties(all),
+                        budget(context), best(cap) {}
 
     // OpenFST stops when the queue says it is empty. Say so early when the cheapest
     // waiting state cannot beat (or, without ties, cannot equal) the best answer.
     bool Empty() const override {
         if (Base::Empty())
             return true;
-        double next = distance[Base::Head()].Value();
+        double next = priority(); // g + h: no path through this state is cheaper
         return !std::isfinite(next) || next > best || (!ties && found && next >= best);
     }
     // Called when OpenFST settles the head state: update the best answer, record it
@@ -48,6 +66,11 @@ public:
         if (std::isfinite(value) && value <= best) {
             best = value;
             found = true;
+        }
+        if (budget) { // the pair filter drops arcs above best (see pair_filter.hpp)
+            budget->cap = best;
+            budget->active_state = s;
+            budget->active_g = distance[s].Value();
         }
         settled.push_back(s);
         Base::Dequeue();
@@ -61,12 +84,13 @@ struct Search {
 
 // Cheapest path through 'graph' that costs at most 'cap'. With 'retain', also return
 // the tight graph: every optimal path, with costs reset to 0 (the cost is in 'cost').
-static Search search(const Fst &graph, double cap, bool retain) {
+static Search search(const Fst &graph, double cap, bool retain,
+                     const Heuristic *heuristic = nullptr, ComposeBudget *budget = nullptr) {
     Search out;
     if (cap < 0)
         return out;
     std::vector<W> distance;
-    BoundQueue queue(graph, distance, cap, retain);
+    BoundQueue queue(graph, distance, cap, retain, heuristic, budget);
     fst::ShortestDistanceOptions<Arc, BoundQueue, fst::AnyArcFilter<Arc>> opts(&queue, {});
     fst::ShortestDistance(graph, &distance, opts);
     check(graph);
@@ -81,9 +105,9 @@ static Search search(const Fst &graph, double cap, bool retain) {
     // Dijkstra settles each state once, but OpenFST re-enqueues a state whose
     // distance improves after it was dequeued (possible with A*, Step 27).
     // Keep each settled state once.
-    // std::sort(queue.settled.begin(), queue.settled.end());
-    // queue.settled.erase(std::unique(queue.settled.begin(), queue.settled.end()),
-    //                     queue.settled.end());
+    std::sort(queue.settled.begin(), queue.settled.end());
+    queue.settled.erase(std::unique(queue.settled.begin(), queue.settled.end()),
+                        queue.settled.end());
 
     // Reconstruct the equally good FSA
     // Copy out the settled states that are not too expensive ...

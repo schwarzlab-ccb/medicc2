@@ -7,6 +7,8 @@
 
 #include "types.hpp"
 #include "fst_operations.hpp"
+#include "astar.hpp" // make_graph
+#include "pair_filter.hpp" // make_pair_graph
 #include "search.hpp"
 #include "messages.hpp"
 #include "bounds.hpp"
@@ -25,9 +27,19 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     const auto known = m.chromosome_scores.find(key);
     if (known != m.chromosome_scores.end())
         return known->second;
-    Message a{linear(x), 0, int(x.size())}, b{linear(y), 0, int(y.size())};
-    auto graph = make_graph(m, a, b, k, j, directed);
-    double value = search(*graph, cap, false).cost;
+    double value;
+    if (!directed) {
+        // Pairs A* on the filtered pair graph (pair_filter.hpp). The filter reads the cap from graph.budget
+        // which search() lowers whenever it finds a cheaper answer
+        auto graph = make_pair_graph(m, x, y, k, j, cap);
+        value = search(*graph.exact, cap, false, graph.heuristic.get(), graph.budget.get()).cost;
+    } else {
+        Message a{linear(x), 0, int(x.size())}, b{linear(y), 0, int(y.size())};
+        auto graph = make_graph(m, a, b, k, j, directed);
+        value = search(*graph, cap, false).cost;
+
+    }
+
     if (std::isfinite(value))
         cache_score(m, key, value);
     return value;
@@ -80,7 +92,7 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
 
     auto [branches, best] = branch_order(m, bounds, directed);
     for (auto [lower, branch] : branches) {
-        if (lower >= best) // a scaler needs a strictly better branch
+        if (lower >= best) // a scalar needs a strictly better branch
             continue;
         // bound: a lower bound of this branch that becomes exact chromosome by chromosome
         double bound = lower;
