@@ -13,8 +13,9 @@
 #include "fst_operations.hpp"
 #include "astar.hpp"
 
-using PairMatcher = fst::Matcher<Fst>;
-using PairFilter = fst::SequenceComposeFilter<PairMatcher>;
+using PairMatcher = fst::SortedMatcher<Fst>;
+// MEDICC pair-scoring FSTs have no epsilon arcs, so exact label matching is sufficient.
+using PairFilter = fst::NullComposeFilter<PairMatcher>;
 using PairStateTable = fst::GenericComposeStateTable<Arc, PairFilter::FilterState>;
 
 // Scalar pair scores through OpenFST's composition-filter extension. Each CN
@@ -35,12 +36,12 @@ using Potential = std::function<double(int)>;
 static double distance_at(const std::vector<W> &values, int state) {
     return state >=0 && state < int(values.size()) ? values[state].Value() : infinity;
 }
-// CostComposeFilter = OpenFST's default compose filter (PairFilter) + a cost test.
+// CostComposeFilter adds a cost test to exact-label composition (PairFilter).
 // How OpenFST composes lazily: when a composed state (l, r) is expanded, the matcher pairs each arc of l with
 // each arc of r that has the matching label, and the compose filter is asked about every pair (FilterArc).
 // An accepted pair becomes an arc to the state (l', r'); a rejected one (NoState) is never built.
-// The default filter only applies OpenFST's epsilon rules. This one also REJECTS a pair when even the cheapest
-// complete path through it would cost more than the cap:
+// The cost test rejects an exact-label match when even the cheapest complete path through it
+// would cost more than the cap.
 //     prefix(l, r) + w(left arc) + w(right arc) + suffix(l') + suffix(r') + allowance  >  budget->cap
 // prefix / suffix are lower bounds on the cost so far / still to come (SuffixData potentials), allowance is the
 // least the other side still costs (inner WGD layers only), and the cap is the most the answer may cost.
