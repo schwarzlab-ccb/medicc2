@@ -1264,19 +1264,35 @@ Then run the full suite once: `python -m pytest medicc/test_fsts.py medicc/test_
 **Files** (paths from NEW's root)
 
 * **Read in REF:**
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/astar.hpp`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/search.hpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/history.hpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/native.cpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/types.hpp`
 * **Create in NEW:** `medicc/fstengine/src/history.hpp`
 * **Edit in NEW:**
-  * `medicc/fstengine/src/fstengine.cpp` (`#include "history.hpp"`, add `fstengine_history`)
   * `medicc/fstengine/src/types.hpp` (`Model` gets `loss`, `gain`, `doubling`)
+  * `medicc/fstengine/src/astar.hpp` (track composition state tuples)
+  * `medicc/fstengine/src/search.hpp` (retain original state IDs for tracing)
+  * `medicc/fstengine/src/fstengine.cpp` (load the history primitives and expose `fstengine_history`)
 * **Test:** create `tests/migration/test_32_history.cpp`
+* **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
+  * `step32_1_types.hpp`
+  * `step32_2_astar.hpp`
+  * `step32_3_search.hpp`
+  * `step32_4_history.hpp`
+  * `step32_5_fstengine.cpp`
+  * `step32_6_test_history.cpp`
+* **Order**
+  1. `types.hpp` adds `loss`, `gain` and `doubling` to `Model`.
+  2. `astar.hpp` adds `tracked_compose` so each composition exposes its state tuples.
+  3. `search.hpp` records the mapping from retained states to original composition states when requested. The history walker uses backward distances to pick arcs that can still reach a final state.
+  4. `history.hpp` recovers a WGD count that attains the directed score and traces one optimal sequence of stages.
+  5. `fstengine.cpp` includes `history.hpp` after scoring and bounds. Load `L_LOH` and `G` from the existing parts file, build the one-state capped doubling FST in C++, and add `fstengine_history`.
+  6. `test_32_history.cpp` checks that splitting preserves empty chromosomes and that the C interface returns the expected WGD history. Run `./test_fstengine.sh 32`.
 
 **Problem.** The search knows the best cost, but not the steps.
 **Idea.** Pick a best WGD count. Walk the stages (loss, gain, doubling) and record the profile after each one, using OpenFST composition state tuples (`trace_stages`). Output: the score, then lines `type<TAB>before<TAB>after`. Keep empty chromosomes (`chromosome_words("1XX2X") == {"1","","2",""}`).
-`Model` gets `loss`, `gain`, `doubling`. Add `fstengine_history` in `fstengine.cpp`.
-**Test:** `tests/migration/test_32_history.cpp` with `chromosome_words`, and a call to `fstengine_history`.
 
 ## Step 33: `medicc/fstengine/model.py` — `Model.history`
 
@@ -1285,6 +1301,12 @@ Then run the full suite once: `python -m pytest medicc/test_fsts.py medicc/test_
 * **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/model.py`
 * **Edit in NEW:** `medicc/fstengine/model.py`
 * **Test:** create `tests/migration/test_33_history.py`
+* **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
+  * `step33_1_model.py`
+  * `step33_2_test_history.py`
+* **Order**
+  1. `model.py` declares the ctypes signature and parses the native score and stage rows in `Model.history`.
+  2. `test_33_history.py` checks stage continuity and the no-WGD model. Rebuild with `python setup.py build_ext --inplace`, then run `python -B tests/migration/test_33_history.py` and the Step 11 oracle.
 
 Returns `(score, stages)`, each stage a dict `type, before, after`.
 **Test:**
@@ -1295,7 +1317,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
-from medicc.fstengine.model import Model
+from medicc.fstengine.model import Model, ModelConfig
 with Model() as model:
     cost, stages = model.history("1X1", "2X2")
     current = "1X1"
@@ -1304,6 +1326,10 @@ with Model() as model:
         current = stage["after"]
     assert current == "2X2" and cost == 1
     assert sum(s["type"] == "wgd" for s in stages) == 1
+with Model(ModelConfig(no_wgd=True)) as model:
+    cost, stages = model.history("1X1", "2X2")
+    assert cost == 2
+    assert all(s["type"] != "wgd" for s in stages)
 print("PASS step 33")
 ```
 
@@ -1311,14 +1337,30 @@ print("PASS step 33")
 
 **Files** (paths from NEW's root)
 
-* **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/event_reconstruction.py`
-* **Edit in NEW:** `medicc/event_reconstruction.py`
+* **Read in REF:**
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/event_reconstruction.py`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/core.py`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc2`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_medicc.py`
+* **Edit in NEW:** `medicc/event_reconstruction.py`, `medicc/core.py`, `medicc2`, `medicc/test_medicc.py`
 * **Test:** create `tests/migration/test_34_events.py`
+* **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
+  * `step34_1_event_reconstruction.py`
+  * `step34_2_core.py`
+  * `step34_3_medicc2`
+  * `step34_4_test_medicc.py`
+  * `step34_5_test_events.py`
+* **Order**
+  1. `event_reconstruction.py` turns each stage into ordered event rows and preserves distinct WGD events in the BED overlap output.
+  2. `core.py` enables built-in event reconstruction and passes the resolved model config to it.
+  3. `medicc2` enables `--events` for the built-in model.
+  4. `test_medicc.py` updates the event expectations from Step 21.
+  5. `test_34_events.py` checks the fixed meso5 tree. Run `python -B tests/migration/test_34_events.py` and the integration tests below.
 
 **Idea.** Split each loss/gain stage into unit interval events (`_unit_intervals`, `_fstengine_stage_events`). A WGD stage = one genome-wide event.
 Check: replaying the events gives the child, and the number of events = branch length.
 Also fix: two WGDs with the same index must both stay in the BED overlap output.
-**Switch events back on** (off since Step 17): remove the "not available yet" error in `core.main` and in `medicc2` (keep the one for a custom FST). Then run all of `medicc/test_medicc.py` (`-k 'not gundem and not ipynb'`) and update its event numbers as described in Step 21.
+**Integration test.** Run `python -m pytest medicc/test_medicc.py -q -k 'not gundem and not ipynb'` to check the event numbers from Step 21.
 **Test:**
 
 ```python
@@ -1332,6 +1374,10 @@ frame = medicc.io.read_and_parse_input_data(ROOT / "medicc/test_data/meso5.tsv")
 tree = medicc.io.import_tree(ROOT / "medicc/test_data/meso5.new")
 _, _, _, tree, _, events = medicc.main(frame, medicc.io.read_fst(), input_tree=tree, reconstruct_events=True)
 assert len(events) == tree.total_branch_length() == 67
+branches = events.index.get_level_values("sample_id")
+for node in tree.find_clades():
+    if node.name not in (None, "diploid"):
+        assert (branches == node.name).sum() == node.branch_length
 print("PASS step 34")
 ```
 
@@ -1339,12 +1385,21 @@ print("PASS step 34")
 
 **Files** (paths from NEW's root)
 
-* **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/bootstrap.py`
-* **Edit in NEW:** `medicc/bootstrap.py`
+* **Read in REF:**
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/bootstrap.py`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc2`
+* **Edit in NEW:** `medicc/bootstrap.py`, `medicc2`
 * **Test:** create `tests/migration/test_35_bootstrap.py`
+* **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
+  * `step35_1_bootstrap.py`
+  * `step35_2_medicc2`
+  * `step35_3_test_bootstrap.py`
+* **Order**
+  1. `bootstrap.py` accepts the selected model as `fst` and validates the run count.
+  2. `medicc2` passes the model from the main run and validates `--bootstrap-nr` before starting the analysis.
+  3. `test_35_bootstrap.py` checks that four runs are rejected and that a five-run job with two workers and an explicit model counts all five resamples. Run `python -B tests/migration/test_35_bootstrap.py`.
 
-Each run uses the same model, no-WGD choice, tree method and normal name. Fewer than 5 runs is an error.
-**Test:** `run_bootstrap(frame, original_tree=tree, N_bootstrap=5, seed=1, fst=config, n_cores=2, show_progress=False)` returns 5 counted runs.
+Each resample uses the same model and normal name as the original analysis. The model carries the no-WGD choice. This phase uses NJ for every inferred tree, and Phase 7 passes the tree method and FastME executable through the same call.
 
 ---
 
@@ -1533,6 +1588,16 @@ reference, mostly later steps (bounds, A*, cache) or later phases (histories, me
 | 31 | `step31_3_fstengine.cpp` | 49% | 131 | own version (as Step 10; REF adds histories, message inspection) |
 | 31 | `step31_4_model.py` | 94% | 21 | part of REF (no `history`, no `am_*`) |
 | 31 | `step31_5_scheduler.py` | 100% | 0 | **same as REF** (final) |
+| 32 | `step32_1_types.hpp` | 87% | 1 | part of REF (history primitives added to the Step 31 model) |
+| 32 | `step32_2_astar.hpp` | 97% | 2 | part of REF (tracked composition added) |
+| 32 | `step32_3_search.hpp` | 95% | 6 | part of REF (original state IDs added) |
+| 32 | `step32_4_history.hpp` | 99% | 1 | **same as REF** (names and includes adapted) |
+| 32 | `step32_5_fstengine.cpp` | 49% | 120 | own version (Phase 5 loader extended for histories) |
+| 33 | `step33_1_model.py` | 93% | 10 | part of REF (Python history API) |
+| 34 | `step34_1_event_reconstruction.py` | 99% | 1 | **same as REF** (fstengine names) |
+| 34 | `step34_2_core.py`, `step34_3_medicc2` | 96%, 95% | 112, 43 | part of REF (events enabled, NJ pipeline) |
+| 34 | `step34_4_test_medicc.py` | 100% | 12 | part of REF (event expectations, Phase 7 adds FastME marks) |
+| 35 | `step35_1_bootstrap.py`, `step35_2_medicc2` | 96%, 95% | 12, 39 | part of REF (bootstrap settings, NJ pipeline) |
 
 After Step 31 every engine header except `types.hpp` and `fstengine.cpp` is REF's code; those two differ
 only by the Phase 6 parts and your own `load_model`. Answers and speed equal REF's
