@@ -18,6 +18,32 @@
 //   directed = false: K(x, y) = min_z T(z, x) + T(z, y) (two edges, k and j WGDs).
 // One (k, j) for the whole genome; each WGD costs 1, charged once.
 
+static double greedy_pair(const PairGraph &graph) {
+    // Keep active_g unset: greedy prefixes are not necessarily shortest paths
+    double cost = 0;
+    for (int s = graph.exact->Start(); s >= 0;) {
+        double final = graph.exact->Final(s).Value();
+        if (std::isfinite(final))
+            return cost + final <= graph.budget->cap ? cost + final : infinity;
+        double best = infinity, weight = 0;
+        int next = -1;
+        for (fst::ArcIterator<Fst> it(*graph.exact, s); !it.Done(); it.Next()) {
+            const auto &a = it.Value();
+            double value = a.weight.Value() + (*graph.heuristic)(a.nextstate);
+            if (value < best) {
+                best = value;
+                weight = a.weight.Value();
+                next = a.nextstate;
+            }
+        }
+        if (next < 0 || cost + best > graph.budget->cap)
+            return infinity;
+        cost += weight;
+        s = next;
+    }
+    return infinity;
+}
+
 // The score with the WGD choice FIXED: one chromosome piece, exactly k (left) and j (right) WGDs.
 // Returns the exact cost without the WGD charge, or infinity if it costs more than cap (not cached then).
 // score() minimizes this over all (k, j) and adds k + j. Only score() calls it; never used by join/resolve.
@@ -35,7 +61,11 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
         // Pairs A* on the filtered pair graph (pair_filter.hpp). The filter reads the cap from graph.budget
         // which search() lowers whenever it finds a cheaper answer
         auto graph = make_pair_graph(m, x, y, k, j, cap);
-        value = search(*graph.exact, cap, false, graph.heuristic.get(), graph.budget.get()).cost;
+        double feasible = greedy_pair(graph);
+        cap = std::min(cap, feasible - 1);
+        graph.budget->cap = cap;
+        value = std::min(feasible,
+            search(*graph.exact, cap, false, graph.heuristic.get(), graph.budget.get()).cost);
     } else {
         Message a{linear(x), 0, int(x.size())}, b{linear(y), 0, int(y.size())};
         auto graph = make_graph(m, a, b, k, j, directed);
@@ -105,8 +135,12 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
             if (bound >= best)
                 break;
             double before = bounds[i].lower[branch], other = bound - before;
-            double room = std::min(best - other, bounds[i].upper[branch]);
+            double room = std::min(best - other - 1, bounds[i].upper[branch] - 1);
             double value = fixed(m, chromosomes[i].first, chromosomes[i].second, k, j, directed, room);
+            if (!std::isfinite(value) && room == bounds[i].upper[branch] - 1) {
+                value = bounds[i].upper[branch];
+                cache_score(m, score_key(chromosomes[i].first, chromosomes[i].second, k, j, directed), value);
+            }
             if (!std::isfinite(value)) {
                 bound = infinity;
                 break;
