@@ -35,7 +35,7 @@ class BoundQueue : public fst::ShortestFirstQueue<int, Priority> {
     const Heuristic *heuristic;
     bool ties; // true: keep every optimal path; false: the cost alone is enough
     ComposeBudget *budget;
-    double priority() const {
+    double priority() const { // a function that calculates f = g + h for the heap head
         int s = Base::Head();
         return distance[s].Value() + (heuristic ? (*heuristic)(s) : 0);
     }

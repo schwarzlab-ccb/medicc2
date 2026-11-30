@@ -18,7 +18,10 @@
 //   directed = false: K(x, y) = min_z T(z, x) + T(z, y) (two edges, k and j WGDs).
 // One (k, j) for the whole genome; each WGD costs 1, charged once.
 
-// One WGD choice: the cheapest path for exactly k (left) and j (right) WGDs, without the WGD charge.
+// The score with the WGD choice FIXED: one chromosome piece, exactly k (left) and j (right) WGDs.
+// Returns the exact cost without the WGD charge, or infinity if it costs more than cap (not cached then).
+// score() minimizes this over all (k, j) and adds k + j. Only score() calls it; never used by join/resolve.
+//   directed = false: K(x, y), pair graph + A* (Step 27)    directed = true: T(x -> y), make_graph + Dijkstra
 static double fixed(Model &m, const std::string &x, const std::string &y, int k, int j, bool directed, double cap) {
     // K is symmetric: always search in the order the cache key uses.
     if (!directed && (x > y || (x == y && k > j)))
@@ -95,6 +98,7 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
         if (lower >= best) // a scalar needs a strictly better branch
             continue;
         // bound: a lower bound of this branch that becomes exact chromosome by chromosome
+        //   bound = k + j + exact(pieces searched so far) + lower(pieces not searched yet)
         double bound = lower;
         int k = branch / 3, j = branch % 3;
         for (size_t i = 0; i < chromosomes.size(); ++i) {
@@ -107,7 +111,7 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
                 bound = infinity;
                 break;
             }
-            bound += value - before;
+            bound += value - before; // this piece: swap its lower bound for its exact value
         }
         best = std::min(best, bound);
     }

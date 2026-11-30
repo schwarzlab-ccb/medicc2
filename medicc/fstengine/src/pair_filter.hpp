@@ -35,11 +35,26 @@ using Potential = std::function<double(int)>;
 static double distance_at(const std::vector<W> &values, int state) {
     return state >=0 && state < int(values.size()) ? values[state].Value() : infinity;
 }
+// CostComposeFilter = OpenFST's default compose filter (PairFilter) + a cost test.
+// How OpenFST composes lazily: when a composed state (l, r) is expanded, the matcher pairs each arc of l with
+// each arc of r that has the matching label, and the compose filter is asked about every pair (FilterArc).
+// An accepted pair becomes an arc to the state (l', r'); a rejected one (NoState) is never built.
+// The default filter only applies OpenFST's epsilon rules. This one also REJECTS a pair when even the cheapest
+// complete path through it would cost more than the cap:
+//     prefix(l, r) + w(left arc) + w(right arc) + suffix(l') + suffix(r') + allowance  >  budget->cap
+// prefix / suffix are lower bounds on the cost so far / still to come (SuffixData potentials), allowance is the
+// least the other side still costs (inner WGD layers only), and the cap is the most the answer may cost.
+// So composed states that cannot lead to an answer within the cap are never created, expanded or searched.
+// The search lowers budget->cap whenever it finds a cheaper answer, so the pruning gets stricter as it runs.
+// Still exact: the bound never overestimates and the test is strict (>), so every path <= cap survives.
+// Why in the filter and not in the search: ComposeFst creates ALL target states of a state when it expands it,
+// and inner WGD layers are expanded without the search seeing them. The filter is the only hook that runs
+// before a composed state exists.
 class CostComposeFilter : public PairFilter {
-    std::shared_ptr<ComposeBudget> budget_;
-    Potential left_h_, right_h_, left_p_, right_p_;
-    bool top_ = false;
-    double allowance_ = 0, prefix_ = 0;
+    std::shared_ptr<ComposeBudget> budget_;          // shared with the search: cap, state being expanded
+    Potential left_h_, right_h_, left_p_, right_p_;  // per operand: h = cost still to come, p = cost so far
+    bool top_ = false;                               // true only for the top left o right compose
+    double allowance_ = 0, prefix_ = 0;              // prefix_: set by SetState for the state being expanded
 
     public:
         CostComposeFilter(const Fst &left, const Fst &right, PairMatcher *lm = nullptr, PairMatcher *rm = nullptr)
@@ -105,7 +120,7 @@ static Ptr filtered_compose(const Fst &left, const Fst &right, PairStateTable **
                                 std::move(rp), top, allowance);
     options.state_table = new PairStateTable(left, *sorted_right);
     *table = options.state_table;
-    return std::make_unique<fst::ComposeFst<Arc>>(left, *sorted_right, options);
+    return std::make_unique<fst::ComposeFst<Arc>>(left, *sorted_right, options); // lazy composition with options
 }
 static std::shared_ptr<const SuffixData> suffix_data(Model &model, const std::string &word, bool even) {
     std::string key = (even ? "E": "A") + word;
@@ -151,10 +166,10 @@ struct PairGraph {
 };
 static PairGraph make_pair_graph(Model &model, const std::string &x, const std::string &y, int k, int j, double cap) {
     auto budget = std::make_shared<ComposeBudget>();
-    auto ld = suffix_data(model, x, k > 0), rd = suffix_data(model, y, j > 0);
+    auto l_data = suffix_data(model, x, k > 0), r_data = suffix_data(model, y, j > 0);
     budget->cap = cap;
-    double lmin = distance_at(ld->backward, ld->fst.Start());
-    double rmin = distance_at(rd->backward, rd->fst.Start());
+    double lmin = distance_at(l_data->backward, l_data->fst.Start());
+    double rmin = distance_at(r_data->backward, r_data->fst.Start());
     auto left = suffix_side(model, x, k, budget, rmin);
     auto right = suffix_side(model, y, j, budget, lmin);
     PairStateTable *table;
