@@ -39,6 +39,7 @@ struct Model {
     // Built by suffix_data() (pair_filter.hpp); large, so the scheduler clears it after each row.
     std::unordered_map<std::string, std::shared_ptr<const SuffixData>> suffix_cache;
     // Exact chromosome scores. key = score_key(x, y, k, j, directed) (bounds.hpp). Only finished
-    // searches are stored; a search stopped by its cap proves nothing. Cleared by fstengine_clear.
+    // searches are stored; a search stopped by its cap proves nothing. Bounded by cache_score; kept across rows.
     std::unordered_map<std::string, double> chromosome_scores;
+    size_t score_key_bytes = 0; // total length of the keys in chromosome_scores
 };

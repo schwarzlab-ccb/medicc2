@@ -60,6 +60,7 @@ def library():
         'fstengine_resolve': (s, [p, s, p, ctypes.POINTER(d)]),
         'fstengine_score': (d, [p, s, s, i]),
         'fstengine_clear': (None, [p]),
+        'fstengine_finish_row': (None, [p]),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(lib, name)
@@ -164,8 +165,13 @@ class Model:
             raise RuntimeError(self.lib.am_error().decode())
         return value
 
+    def _finish_row(self):
+        """Release row-local FSTs; keep the bounded exact-score cache (the scheduler, per row)."""
+        self.check_open()
+        self.lib.fstengine_finish_row(self.handle)
+
     def clear(self):
-        """Forget the cached chromosome scores of this handle (answers stay the same)"""
+        """Release all caches of this handle (answers stay the same)."""
         self.check_open()
         self.lib.fstengine_clear(self.handle)
 
@@ -183,12 +189,3 @@ class Model:
 
     def __exit__(self, *exc):
         self.close()
-
-
-
-
-
-
-
-
-

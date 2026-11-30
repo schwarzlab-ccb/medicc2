@@ -148,9 +148,17 @@ double fstengine_score(void *m, const char *x, const char *y, int directed) {
     }
 }
 
-// Release the score cache of this handle (the scheduler calls it after each matrix row).
-void fstengine_clear(void *m) {
-    static_cast<Model *>(m)->chromosome_scores.clear();
+// After a matrix row: drop only the large per-string FSTs(suffix_cache). Keep the bounded exact scores.
+// The next row asks for many of the same chromosome pairs.
+void fstengine_finish_row(void *m) {
     static_cast<Model *>(m)->suffix_cache.clear();
+}
+
+// Release all caches of this handle.
+void fstengine_clear(void *m) {
+    auto &model = *static_cast<Model *>(m);
+    model.chromosome_scores.clear();
+    model.suffix_cache.clear();
+    model.score_key_bytes = 0;
 }
 }

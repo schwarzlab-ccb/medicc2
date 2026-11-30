@@ -28,9 +28,21 @@ static std::string score_key(std::string x, std::string y, int k, int j, bool di
 }
 
 // Store one EXACT score. Never store a search that stopped at its cap: "nothing within the
-// cap" is not "impossible". No size limit yet; the scheduler clears the cache after each row.
+// cap" is not "impossible". The cache now lives across matrix rows, so bound both the number
+// of entries and the bytes of key text: when full, forget everything and start again.
+// Clearing only forgets exact answers; results never change.
 static void cache_score(Model &m, std::string key, double value) {
-    m.chromosome_scores.emplace(std::move(key), value);
+    constexpr size_t max_entries = 65536, max_key_bytes = 8 << 20;
+    if (key.size() > max_key_bytes)
+        return;
+    if (m.chromosome_scores.size() >= max_entries ||
+        m.score_key_bytes + key.size() > max_key_bytes) {
+        m.chromosome_scores.clear();
+        m.score_key_bytes = 0;
+    }
+    auto inserted = m.chromosome_scores.emplace(std::move(key), value);
+    if (inserted.second)
+        m.score_key_bytes += inserted.first->first.size();
 }
 
 // The cached exact score, or -1 if there is none
