@@ -10,6 +10,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import numpy as np
 import pandas as pd
 
+from medicc.fstengine import shortening
 from medicc.fstengine.model import Model
 
 logger = logging.getLogger(__name__)
@@ -49,11 +50,12 @@ def pairwise_distances(cn_str_dict, config, n_cores=1):
     samples = list(cn_str_dict.keys())
     n = len(samples)
     distances = np.zeros((n, n), dtype=float)
+    prepared = [shortening.prepare(cn_str_dict[sample]) for sample in samples]
     models = _WorkerModels(config)
 
     def score_row(i):
         model = models.get()
-        row = [model.score(cn_str_dict[samples[i]], cn_str_dict[samples[j]]) for j in range(i + 1, n)]
+        row = [model.score(*shortening.pair(prepared[i], prepared[j])) for j in range(i + 1, n)]
         model.clear()
         return i, row
 
