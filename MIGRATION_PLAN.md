@@ -1,6 +1,6 @@
 # Build plan: a capped full-FST engine for MEDICC2, from master, like a developer
 
-**Updated 2026-11-11.** You build the engine yourself, one file at a time, in the order a developer
+**Updated 2026-12-01.** You build the engine yourself, one file at a time, in the order a developer
 with an idea (and no finished code) would build it. Older plans (only on the other machine): `../backups/MIGRATION_PLAN.codex-20261111.md`,
 `../backups/MIGRATION_PLAN.claude-v1-20261111.md`.
 
@@ -15,9 +15,9 @@ with an idea (and no finished code) would build it. Older plans (only on the oth
 * [Phase 3 — The simplest engine that is correct](#phase-3) (Steps 5–11)
 * [Phase 4 — Plug it into MEDICC as the default](#phase-4) (Steps 12–21)
 * [Phase 5 — Make it fast, without changing one answer](#phase-5) (Steps 22–31)
-* [Phase 6 — Tell the story: event histories](#phase-6) (Steps 32–35)
-* [Phase 7 — Better trees: NNI and FastME](#phase-7) (Steps 36–40)
-* [Phase 8 — Ship it](#phase-8) (Steps 41–46)
+* [Phase 6 — Tell the story: event histories](#phase-6) (Steps 32–36)
+* [Phase 7 — Better trees: NNI and FastME](#phase-7) (Steps 37–41)
+* [Phase 8 — Ship it](#phase-8) (Steps 42–48, ending with [default per-branch WGD counts](#step-48))
 * [References: how close each one is to REF](#references)
 * [Appendix: what we keep and what we never build](#appendix)
 
@@ -781,8 +781,8 @@ print("PASS step 16")
 * **Reference:** `../medicc-full-fst-lloh-wgd2-capped-x2/reference/step17_1_core.py` — REF's engine path; events off until Phase 6, no NNI / FastME (Phase 7).
 
 **Idea.** In `main`: if the model is a `ModelConfig`, use strings (`create_cn_str_dict`), engine distances, engine reconstruction, engine branch lengths (`update_branch_lengths` with directed engine scores), and turn strings back into a table (`create_df_from_cn_str_dict`). Reject `prune_weight > 0` (`_check_fstengine_options`). Keep the six return values. Keep master's FSA path for a custom FST.
-**Events are off until Phase 6:** `reconstruct_events=True` raises `MEDICCError` (engine: "not available yet"; custom FST: never, it has no event labels). Master's event code needs the old `read_fst(n_wgd=..., wgd_x2=...)`, which Step 15 removed; Step 34 brings events back.
-Not yet: `reconstructed_tree_length` (NNI, Steps 36–37), FastME (Steps 38–40). Keep `main`'s `chr_separator` and `wgd_x2` arguments for now (`bootstrap.py` and `medicc2` still pass them). Delete `detect_wgd` (it used the removed `read_fst` options).
+**Events are off until Phase 6:** `reconstruct_events=True` raises `MEDICCError` (engine: "not available yet"; custom FST: never, it has no event labels). Master's event code needs the old `read_fst(n_wgd=..., wgd_x2=...)`, which Step 15 removed; Step 35 brings events back.
+Not yet: `reconstructed_tree_length` (NNI, Steps 37–38), FastME (Steps 39–41). Keep `main`'s `chr_separator` and `wgd_x2` arguments for now (`bootstrap.py` and `medicc2` still pass them). Delete `detect_wgd` (it used the removed `read_fst` options).
 Type it in two turns: (a) the string/table helpers, (b) `main`.
 **Test:** `tests/migration/test_17_core.py` — take `meso5.tsv` and `meso5.new` from REF (raw input data, allowed):
 
@@ -821,7 +821,7 @@ One line. **Test:** `python -c "import medicc; medicc.fstengine.ModelConfig()"`.
 * **Reference:** `../medicc-full-fst-lloh-wgd2-capped-x2/reference/step19_1_medicc2` — REF's CLI changes minus events / NNI / FastME options.
 
 **Idea.** By default call `read_fst(no_wgd=..., total_copy_numbers=...)`. `--fst PATH` = custom fstlib model.
-`--prune-weight > 0` and `--events` with the engine fail early with a clear message (events: "not available yet", until Step 34). `--wgd-x2` only logs that it has no effect. Pass `normal_name` to `write_branch_lengths`. Keep all other options.
+`--prune-weight > 0` and `--events` with the engine fail early with a clear message (events: "not available yet", until Step 35). `--wgd-x2` only logs that it has no effect. Pass `normal_name` to `write_branch_lengths`. Keep all other options.
 **Test:**
 
 ```bash
@@ -855,7 +855,7 @@ Both run. The second one must give master's old numbers.
 
 **Problem.** Some integration tests check old default outputs.
 **Idea.** In Phase 4 only one change: `test_medicc_distance_speed_up` calls `calc_MED_distance`, which needs an fstlib FST, so it loads `medicc/objects/wgd_asymm.fst` explicitly (`read_fst(user_fst=...)`).
-All other tests here run `medicc2 --events`, which is off until Step 34. Their numbers (REF: `is_gain` 176, `is_loss` 210 for `testing_example`) and the rule below come back in Step 34.
+All other tests here run `medicc2 --events`, which is off until Step 35. Their numbers (REF: `is_gain` 176, `is_loss` 210 for `testing_example`) and the rule below come back in Step 35.
 For each test that fails: is it a **format** difference (accept) or a **meaning** difference (the new model, on purpose)?
 Compare the new number with REF's result for the same input (same model, so it should match).
 Write each changed number in the commit message: test name, old value, new value, why.
@@ -1166,7 +1166,7 @@ print("PASS step 28")
 * **Edit in NEW:** `medicc/fstengine/src/scoring.hpp`
 * **Test:** `test_11` + bench; create `tests/migration/test_29_certify.cpp`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`):
-  * `step29_1_scoring.hpp` — final (= REF).
+  * `step29_1_scoring.hpp` — scalar score with certified bounds. Step 32 adds the optimal WGD count.
   * `step29_2_test_certify.cpp` — test
 * **Order** (follow the `>>> Step 29` markers): `greedy_pair()` first, then `fixed()`, then `room` and the
   certify block in `score()`. Build, `test_11`, create the test and run `./test_fstengine.sh 29`, bench.
@@ -1212,7 +1212,7 @@ print("PASS step 28")
 * **Test:** `test_11` + bench; create `tests/migration/test_31_cache.py`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`):
   * `step31_1_types.hpp` — REF minus `loss` / `gain` / `doubling` (Phase 6).
-  * `step31_2_bounds.hpp` — final (= REF).
+  * `step31_2_bounds.hpp` — bounded cache. Step 32 extends `branch_order`.
   * `step31_3_fstengine.cpp` — + `fstengine_finish_row`.
   * `step31_4_model.py` — + `_finish_row()`.
   * `step31_5_scheduler.py` — final (= REF).
@@ -1259,13 +1259,45 @@ Then run the full suite once: `python -m pytest medicc/test_fsts.py medicc/test_
 
 **Theme:** a distance is a number. Users also want to know **what happened**: which losses, gains and WGDs, where.
 
-## Step 32: `history.hpp` — one concrete history for an edge
+## Step 32: Save each reconstructed branch’s WGD count
+
+The downward pass resolves the internal copy-number profiles. Once both endpoints are fixed, `update_branch_lengths` already scores each directed edge, including edges to observed leaves. Save the number of WGDs that attains that score during this pass. If a gain and a WGD are equally cheap, the edge gets the smaller WGD count.
+
+**Files** (paths from NEW’s root, with the corresponding files in REF’s `reference/` folder)
+
+| Edit or create in NEW | Reference snapshot |
+|---|---|
+| `medicc/fstengine/src/bounds.hpp` | `step32_1_bounds.hpp` |
+| `medicc/fstengine/src/scoring.hpp` | `step32_2_scoring.hpp` |
+| `medicc/fstengine/src/fstengine.cpp` | `step32_3_fstengine.cpp` |
+| `medicc/fstengine/model.py` | `step32_4_model.py` |
+| `medicc/core.py` | `step32_5_core.py` |
+| `tests/migration/test_32_branch_wgds.py` | `step32_6_test_branch_wgds.py` |
+
+**Order**
+
+1. In `branch_order`, retain the WGD count of the best feasible upper bound. In directed `score`, keep the fewest WGDs among all solutions attaining the minimum, even when the initial bound already proves the optimum.
+2. Expose `fstengine_branch_score` and wrap it as `Model.branch_score(parent, child)`. It returns `(score, wgd_count)`, or `(inf, None)` if the child is unreachable.
+3. In `core.py`, use this result to assign the branch length and set `final_tree.branch_wgd_counts[(parent, child)]`. Include zero counts and keep the normal-to-tumour edge in evolutionary direction.
+
+**Test** Run the lesson before installing any Step 33 files.
+
+```bash
+python setup.py build_ext --inplace
+python -B tests/migration/test_32_branch_wgds.py
+```
+
+With events disabled, the fixed tree gives zero on `diploid → internal_1`, one on `internal_1 → internal_2` and two on `internal_2 → leaf8`. The test also covers a score tie, an unreachable child and a no-WGD model. Step 48 uses this map for the default CLI report.
+
+## Step 33: Trace one optimal history in C++
 
 **Files** (paths from NEW's root)
 
 * **Read in REF:**
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/astar.hpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/search.hpp`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/bounds.hpp`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/scoring.hpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/history.hpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/native.cpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/types.hpp`
@@ -1274,39 +1306,38 @@ Then run the full suite once: `python -m pytest medicc/test_fsts.py medicc/test_
   * `medicc/fstengine/src/types.hpp` (`Model` gets `loss`, `gain`, `doubling`)
   * `medicc/fstengine/src/astar.hpp` (track composition state tuples)
   * `medicc/fstengine/src/search.hpp` (retain original state IDs for tracing)
-  * `medicc/fstengine/src/fstengine.cpp` (load the history primitives and expose `fstengine_history`)
-* **Test:** create `tests/migration/test_32_history.cpp`
+  * `medicc/fstengine/src/fstengine.cpp` (expose both history entry points)
+* **Test:** create `tests/migration/test_33_history.cpp`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
-  * `step32_1_types.hpp`
-  * `step32_2_astar.hpp`
-  * `step32_3_search.hpp`
-  * `step32_4_history.hpp`
-  * `step32_5_fstengine.cpp`
-  * `step32_6_test_history.cpp`
+  * `step33_1_types.hpp`
+  * `step33_2_astar.hpp`
+  * `step33_3_search.hpp`
+  * `step33_4_history.hpp`
+  * `step33_5_fstengine.cpp`
+  * `step33_6_test_history.cpp`
 * **Order**
   1. `types.hpp` adds `loss`, `gain` and `doubling` to `Model`.
   2. `astar.hpp` adds `tracked_compose` so each composition exposes its state tuples.
   3. `search.hpp` records the mapping from retained states to original composition states when requested. The history walker uses backward distances to pick arcs that can still reach a final state.
-  4. `history.hpp` recovers a WGD count that attains the directed score and traces one optimal sequence of stages.
-  5. `fstengine.cpp` includes `history.hpp` after scoring and bounds. Load `L_LOH` and `G` from the existing parts file, build the one-state capped doubling FST in C++, and add `fstengine_history`.
-  6. `test_32_history.cpp` checks that splitting preserves empty chromosomes and that the C interface returns the expected WGD history. Run `./test_fstengine.sh 32`.
+  4. In `history.hpp`, use the score and count from Step 32 to trace the edge. Subtract the genome-wide WGD charge once, then subtract each block's trace cost and check the remainder is zero. Standalone history calls score the profiles first and use the same tracer.
+  5. `fstengine.cpp` includes `history.hpp` after scoring and bounds. Load `L_LOH` and `G` from the existing parts file, build the one-state capped doubling FST in C++, and expose `fstengine_history` and `fstengine_history_from_score`.
+  6. `test_33_history.cpp` checks that splitting preserves empty chromosomes and that both C entry points return the same expected WGD history for a saved score and count. Run `./test_fstengine.sh 33`.
 
-**Problem.** The search knows the best cost, but not the steps.
-**Idea.** Pick a best WGD count. Walk the stages (loss, gain, doubling) and record the profile after each one, using OpenFST composition state tuples (`trace_stages`). Output: the score, then lines `type<TAB>before<TAB>after`. Keep empty chromosomes (`chromosome_words("1XX2X") == {"1","","2",""}`).
+**Idea.** Step 32 fixes how many genome doublings belong to the edge. Step 33 uses that count to choose the sequence of loss, gain and doubling passes. Each pass is a stage. `trace_stages` uses OpenFST composition state tuples to recover the copy-number profile after each pass. The output starts with the score, followed by one `type<TAB>before<TAB>after` line per stage. Keep empty chromosomes (`chromosome_words("1XX2X") == {"1","","2",""}`).
 
-## Step 33: `medicc/fstengine/model.py` — `Model.history`
+## Step 34: `medicc/fstengine/model.py` — `Model.history`
 
 **Files** (paths from NEW's root)
 
 * **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/model.py`
 * **Edit in NEW:** `medicc/fstengine/model.py`
-* **Test:** create `tests/migration/test_33_history.py`
+* **Test:** create `tests/migration/test_34_history.py`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
-  * `step33_1_model.py`
-  * `step33_2_test_history.py`
+  * `step34_1_model.py`
+  * `step34_2_test_history.py`
 * **Order**
-  1. `model.py` declares the ctypes signature and parses the native score and stage rows in `Model.history`.
-  2. `test_33_history.py` checks stage continuity and the no-WGD model. Rebuild with `python setup.py build_ext --inplace`, then run `python -B tests/migration/test_33_history.py` and the Step 11 oracle.
+  1. Wrap the two history entry points. `Model.history(parent, child, branch_score=...)` takes the result for the same profiles and model. Keep the two-argument call for standalone use. Test that both paths return the same score and ordered stages.
+  2. `test_34_history.py` checks stage continuity and the no-WGD model. Rebuild with `python setup.py build_ext --inplace`, then run `python -B tests/migration/test_34_history.py` and the Step 11 oracle.
 
 Returns `(score, stages)`, each stage a dict `type, before, after`.
 **Test:**
@@ -1320,6 +1351,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from medicc.fstengine.model import Model, ModelConfig
 with Model() as model:
     cost, stages = model.history("1X1", "2X2")
+    assert model.history("1X1", "2X2", branch_score=model.branch_score("1X1", "2X2")) == (cost, stages)
     current = "1X1"
     for stage in stages:
         assert stage["before"] == current
@@ -1330,10 +1362,10 @@ with Model(ModelConfig(no_wgd=True)) as model:
     cost, stages = model.history("1X1", "2X2")
     assert cost == 2
     assert all(s["type"] != "wgd" for s in stages)
-print("PASS step 33")
+print("PASS step 34")
 ```
 
-## Step 34: `medicc/event_reconstruction.py` — stages become events
+## Step 35: `medicc/event_reconstruction.py` — stages become events
 
 **Files** (paths from NEW's root)
 
@@ -1343,19 +1375,19 @@ print("PASS step 33")
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc2`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_medicc.py`
 * **Edit in NEW:** `medicc/event_reconstruction.py`, `medicc/core.py`, `medicc2`, `medicc/test_medicc.py`
-* **Test:** create `tests/migration/test_34_events.py`
+* **Test:** create `tests/migration/test_35_events.py`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
-  * `step34_1_event_reconstruction.py`
-  * `step34_2_core.py`
-  * `step34_3_medicc2`
-  * `step34_4_test_medicc.py`
-  * `step34_5_test_events.py`
+  * `step35_1_event_reconstruction.py`
+  * `step35_2_core.py`
+  * `step35_3_medicc2`
+  * `step35_4_test_medicc.py`
+  * `step35_5_test_events.py`
 * **Order**
   1. `event_reconstruction.py` turns each stage into ordered event rows and preserves distinct WGD events in the BED overlap output.
-  2. `core.py` enables built-in event reconstruction and passes the resolved model config to it.
+  2. In `core.py`, pass the branch counts saved in Step 32 and the resolved model config to event reconstruction. For each edge, supply its branch length and count to `Model.history`. Cover counts of zero and the standalone fallback. Verify that a full `--events` run succeeds when the entry point that re-scores profiles is disabled in the test.
   3. `medicc2` enables `--events` for the built-in model.
   4. `test_medicc.py` updates the event expectations from Step 21.
-  5. `test_34_events.py` checks the fixed meso5 tree. Run `python -B tests/migration/test_34_events.py` and the integration tests below.
+  5. `test_35_events.py` checks the fixed meso5 tree. Run `python -B tests/migration/test_35_events.py` and the integration tests below.
 
 **Idea.** Split each loss/gain stage into unit interval events (`_unit_intervals`, `_fstengine_stage_events`). A WGD stage = one genome-wide event.
 Check: replaying the events gives the child, and the number of events = branch length.
@@ -1378,10 +1410,10 @@ branches = events.index.get_level_values("sample_id")
 for node in tree.find_clades():
     if node.name not in (None, "diploid"):
         assert (branches == node.name).sum() == node.branch_length
-print("PASS step 34")
+print("PASS step 35")
 ```
 
-## Step 35: `medicc/bootstrap.py` — same settings in every resample
+## Step 36: `medicc/bootstrap.py` — same settings in every resample
 
 **Files** (paths from NEW's root)
 
@@ -1389,15 +1421,15 @@ print("PASS step 34")
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/bootstrap.py`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc2`
 * **Edit in NEW:** `medicc/bootstrap.py`, `medicc2`
-* **Test:** create `tests/migration/test_35_bootstrap.py`
+* **Test:** create `tests/migration/test_36_bootstrap.py`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
-  * `step35_1_bootstrap.py`
-  * `step35_2_medicc2`
-  * `step35_3_test_bootstrap.py`
+  * `step36_1_bootstrap.py`
+  * `step36_2_medicc2`
+  * `step36_3_test_bootstrap.py`
 * **Order**
   1. `bootstrap.py` accepts the selected model as `fst` and validates the run count.
   2. `medicc2` passes the model from the main run and validates `--bootstrap-nr` before starting the analysis.
-  3. `test_35_bootstrap.py` checks that four runs are rejected and that a five-run job with two workers and an explicit model counts all five resamples. Run `python -B tests/migration/test_35_bootstrap.py`.
+  3. `test_36_bootstrap.py` checks that four runs are rejected and that a five-run job with two workers and an explicit model counts all five resamples. Run `python -B tests/migration/test_36_bootstrap.py`.
 
 Each resample uses the same model and normal name as the original analysis. The model carries the no-WGD choice. This phase uses NJ for every inferred tree, and Phase 7 passes the tree method and FastME executable through the same call.
 
@@ -1409,13 +1441,13 @@ Each resample uses the same model and normal name as the original analysis. The 
 
 **Theme:** the engine gives good distances. Now get better tree shapes from them.
 
-## Step 36: `medicc/nni.py` — try nearby trees
+## Step 37: `medicc/nni.py` — try nearby trees
 
 **Files** (paths from NEW's root)
 
 * **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/nni.py`
 * **Create in NEW:** `medicc/nni.py`
-* **Test:** create `tests/migration/test_36_nni.py`
+* **Test:** create `tests/migration/test_37_nni.py`
 
 **Problem.** NJ gives one tree. A neighbour tree can be shorter.
 **Idea.** `nni_neighbours(tree)`: at each inner edge, swap a subtree across it (2 moves per edge); the normal stays the outgroup; return copies.
@@ -1440,10 +1472,10 @@ assert len(neighbours) == 4 and len({topology_key(t) for t in neighbours}) == 4
 assert topology_key(tree) == original
 best, trace = nni_search(tree, lambda _: 7)
 assert topology_key(best) == original and len(trace) == 1
-print("PASS step 36")
+print("PASS step 37")
 ```
 
-## Step 37: `medicc/core.py` + `medicc2` — wire NNI in
+## Step 38: `medicc/core.py` + `medicc2` — wire NNI in
 
 **Files** (paths from NEW's root)
 
@@ -1453,35 +1485,35 @@ print("PASS step 36")
 * **Edit in NEW:**
   * `medicc/core.py`
   * `medicc2`
-* **Test:** create `tests/migration/test_37_nni_core.py`
+* **Test:** create `tests/migration/test_38_nni_core.py`
 
 `main(..., nni_mode=..., nni_max_iter=...)`; `evaluate` = reconstructed tree length. CLI `--nni-mode`, `--nni-max-iter`. Write `PREFIX_nni_trace.tsv`.
 **Test:** on `meso5` with a bad start tree the length goes down (REF: 98 → 67). Same result with `-j 1` and `-j 2`.
 
-## Step 38: `medicc/core.py` — FastME
+## Step 39: `medicc/core.py` — FastME
 
 **Files** (paths from NEW's root)
 
 * **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/core.py`
 * **Edit in NEW:** `medicc/core.py`
-* **Test:** create `tests/migration/test_38_fastme.py`
+* **Test:** create `tests/migration/test_39_fastme.py`
 
 **Idea.** `infer_tree_topology(..., method='fastme')`: write a PHYLIP matrix to a temp folder, run `fastme -i D.phy -o T.nwk -m B -n -s -T 1 -z 104000`, read the tree, root on the normal like NJ does.
 Long sample names break FastME (64-byte buffer): use safe temporary names and map them back.
 **Test:** a sample name of 100 characters comes back unchanged.
 
-## Step 39: `medicc/core.py` — fall back to NJ
+## Step 40: `medicc/core.py` — fall back to NJ
 
 **Files** (paths from NEW's root)
 
 * **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/core.py`
 * **Edit in NEW:** `medicc/core.py`
-* **Test:** create `tests/migration/test_39_fallback.py`
+* **Test:** create `tests/migration/test_40_fallback.py`
 
 `select_tree_method`: use NJ when asked (`--tree-method nj`), when FastME is not found, or with fewer than 4 samples. Log why.
 **Test:** with `fastme="no-such-program"` the run finishes with NJ and logs a warning.
 
-## Step 40: `medicc/conftest.py` + `medicc2` — FastME in tests and CLI
+## Step 41: `medicc/conftest.py` + `medicc2` — FastME in tests and CLI
 
 **Files** (paths from NEW's root)
 
@@ -1505,14 +1537,31 @@ Long sample names break FastME (64-byte buffer): use safe temporary names and ma
 
 | Step | Create / edit in NEW | Read in REF | What it checks |
 |---|---|---|---|
-| 41 | create `medicc/test_fstengine.py` | `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_native.py` | Your golden fixture, correlated joins, errors after `close()`, no-WGD, event replay, CLI. Turn your best lesson tests into pytest tests. |
-| 42 | create `medicc/test_nni.py` | `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_nni.py` | Neighbour shapes; tree length goes down on a fixed example |
-| 43 | create `medicc/test_fastme.py` | `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_fastme.py` | Name round trips, missing FastME, explicit NJ, small samples |
-| 44 | edit `.github/workflows/tests.yml` | `../medicc-full-fst-lloh-wgd2-capped-x2/.github/workflows/tests.yml` | CI builds the package and runs the old groups **plus** engine, NNI and FastME tests |
-| 45 | edit `doc/medicc2.yml` | `../medicc-full-fst-lloh-wgd2-capped-x2/doc/medicc2.yml` | Add FastME. Keep Python 3.12 / OpenFST 1.8.4 |
-| 46 | edit `README.md`, `CHANGELOG.md` | `../medicc-full-fst-lloh-wgd2-capped-x2/README.md`, `../medicc-full-fst-lloh-wgd2-capped-x2/CHANGELOG.md` | Native vs `--fst`, no positive pruning, total CN, NNI, FastME, build command. One CHANGELOG entry per phase |
+| 42 | create `medicc/test_fstengine.py` | `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_native.py` | Your golden fixture, correlated joins, errors after `close()`, no-WGD, event replay, CLI. Turn your best lesson tests into pytest tests. |
+| 43 | create `medicc/test_nni.py` | `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_nni.py` | Neighbour shapes; tree length goes down on a fixed example |
+| 44 | create `medicc/test_fastme.py` | `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/test_fastme.py` | Name round trips, missing FastME, explicit NJ, small samples |
+| 45 | edit `.github/workflows/tests.yml` | `../medicc-full-fst-lloh-wgd2-capped-x2/.github/workflows/tests.yml` | CI builds the package and runs the old groups **plus** engine, NNI and FastME tests |
+| 46 | edit `doc/medicc2.yml` | `../medicc-full-fst-lloh-wgd2-capped-x2/doc/medicc2.yml` | Add FastME. Keep Python 3.12 / OpenFST 1.8.4 |
+| 47 | edit `README.md`, `CHANGELOG.md` | `../medicc-full-fst-lloh-wgd2-capped-x2/README.md`, `../medicc-full-fst-lloh-wgd2-capped-x2/CHANGELOG.md` | Native vs `--fst`, no positive pruning, total CN, NNI, FastME, build command. One CHANGELOG entry per phase |
+| [48](#step-48) | summary, CLI, docs and tests | REF working-tree files listed below | Every reconstructed edge gets a WGD count that agrees with full event calling. |
 
 Write your tests first. **Then** read REF's test files and add any case you missed.
+
+## <a id="step-48"></a>Step 48 — Report per-branch WGD counts by default
+
+**Problem.** Step 32 already saves the optimal WGD count for each reconstructed edge. Users who only need counts should be able to read them from a default CLI run.
+
+**Order.** Use `medicc/core.py`, `medicc2`, `README.md`, and `medicc/test_native.py` in the REF working tree as the reference for reporting.
+
+1. In `medicc/core.py`, use `final_tree.branch_wgd_counts` for `wgd_status` in the patient summary.
+2. In `medicc2`, write `<prefix>_branch_wgds.tsv` with columns `parent`, `child`, `wgd_count` on default built-in-model runs. Include zero counts. With `--no-wgd`, each reconstructed branch gets zero. Custom-FST and topology-only runs have no inferred counts and omit the table. Document this output in `README.md`.
+
+**Test.** Extend `medicc/test_fstengine.py` using REF's `medicc/test_native.py`. Check the score and tie rule against the fixed-count oracle for all 6,561 two-bin profile pairs. Use the fixed tree with one WGD on `internal_1 → internal_2` and two on `internal_2 → leaf8` to check edge attribution. Run the CLI with and without `--events` and compare every default count with the number of WGD event rows for that child, including branches with no such rows.
+
+```bash
+python setup.py build_ext --inplace
+python -m pytest -q medicc/test_fstengine.py
+```
 
 **Final check:**
 
@@ -1536,6 +1585,8 @@ All files are in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`. **Code in 
 reference's code lines that also appear in REF's production file, in order (comments, docstrings,
 `#include`s and whitespace ignored; `native` read as `fstengine`). **REF has more** = REF lines not in the
 reference, mostly later steps (bounds, A*, cache) or later phases (histories, message inspection, NNI).
+
+The comparisons through Step 31 use the scalar-scoring reference from that phase. Steps 32–36 use the reference working tree with branch counts and saved-score tracing.
 
 * **Same as REF:** the code is REF's (comments, `#include`s, names and line wrapping may differ).
 * **Part of REF:** REF's code with later steps left out, plus small changes (your names, your error texts).
@@ -1581,27 +1632,32 @@ reference, mostly later steps (bounds, A*, cache) or later phases (histories, me
 | 27 | `step27_7_fstengine.cpp` | 51% | 131 | own version (as Step 10) |
 | 28 | `step28_1_shortening.py` | 100% | 0 | **same as REF** |
 | 28 | `step28_3_scheduler.py` | 99% | 1 | REF except `clear()` instead of `_finish_row()` |
-| 29 | `step29_1_scoring.hpp` | 99% | 2 | **same as REF** (final) |
+| 29 | `step29_1_scoring.hpp` | 99% | 2 | scalar scoring before the Step 32 count |
 | 30 | `step30_1_pair_filter.hpp` | 100% | 0 | **same as REF** (final) |
 | 31 | `step31_1_types.hpp` | 91% | 1 | part of REF (no `loss` / `gain` / `doubling`, Phase 6) |
-| 31 | `step31_2_bounds.hpp` | 100% | 0 | **same as REF** (final) |
+| 31 | `step31_2_bounds.hpp` | 100% | 0 | bounded cache before the Step 32 count |
 | 31 | `step31_3_fstengine.cpp` | 49% | 131 | own version (as Step 10; REF adds histories, message inspection) |
 | 31 | `step31_4_model.py` | 94% | 21 | part of REF (no `history`, no `am_*`) |
 | 31 | `step31_5_scheduler.py` | 100% | 0 | **same as REF** (final) |
-| 32 | `step32_1_types.hpp` | 87% | 1 | part of REF (history primitives added to the Step 31 model) |
-| 32 | `step32_2_astar.hpp` | 97% | 2 | part of REF (tracked composition added) |
-| 32 | `step32_3_search.hpp` | 95% | 6 | part of REF (original state IDs added) |
-| 32 | `step32_4_history.hpp` | 99% | 1 | **same as REF** (names and includes adapted) |
-| 32 | `step32_5_fstengine.cpp` | 49% | 120 | own version (Phase 5 loader extended for histories) |
-| 33 | `step33_1_model.py` | 93% | 10 | part of REF (Python history API) |
-| 34 | `step34_1_event_reconstruction.py` | 99% | 1 | **same as REF** (fstengine names) |
-| 34 | `step34_2_core.py`, `step34_3_medicc2` | 96%, 95% | 112, 43 | part of REF (events enabled, NJ pipeline) |
-| 34 | `step34_4_test_medicc.py` | 100% | 12 | part of REF (event expectations, Phase 7 adds FastME marks) |
-| 35 | `step35_1_bootstrap.py`, `step35_2_medicc2` | 96%, 95% | 12, 39 | part of REF (bootstrap settings, NJ pipeline) |
+| 32 | `step32_1_bounds.hpp` | 89% | 21 | track the count of the best feasible upper bound |
+| 32 | `step32_2_scoring.hpp` | 89% | 14 | retain the smallest optimal WGD count |
+| 32 | `step32_3_fstengine.cpp` | 52% | 142 | Phase 5 loader with directed branch scoring |
+| 32 | `step32_4_model.py` | 93% | 30 | Python branch-score API |
+| 32 | `step32_5_core.py` | 91% | 125 | count WGDs on the resolved tree |
+| 33 | `step33_1_types.hpp` | 87% | 1 | add history primitives |
+| 33 | `step33_2_astar.hpp` | 97% | 2 | track composition tuples |
+| 33 | `step33_3_search.hpp` | 95% | 6 | preserve original state IDs |
+| 33 | `step33_4_history.hpp` | 100% | 0 | trace with the saved score and count |
+| 33 | `step33_5_fstengine.cpp` | 55% | 120 | expose both history entry points |
+| 34 | `step34_1_model.py` | 94% | 10 | Python history API |
+| 35 | `step35_1_event_reconstruction.py` | 99% | 1 | turn stages into event rows |
+| 35 | `step35_2_core.py` | 94% | 123 | enable events and pass the saved counts |
+| 35 | `step35_3_medicc2` | 94% | 49 | enable the events flag |
+| 35 | `step35_4_test_medicc.py` | 100% | 12 | event expectations for the NJ pipeline |
+| 36 | `step36_1_bootstrap.py` | 96% | 12 | model settings in bootstrap runs |
+| 36 | `step36_2_medicc2` | 95% | 45 | bootstrap settings for the NJ pipeline |
 
-After Step 31 every engine header except `types.hpp` and `fstengine.cpp` is REF's code; those two differ
-only by the Phase 6 parts and your own `load_model`. Answers and speed equal REF's
-(full meso5 and all 10 gundem patients, checked).
+The Step 31 benchmark compared scalar scores and timings on meso5 and all 10 gundem patients. Step 32 adds branch counts, and Step 33 adds history tracing.
 
 ---
 
