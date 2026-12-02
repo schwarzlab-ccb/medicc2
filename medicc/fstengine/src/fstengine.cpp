@@ -148,6 +148,15 @@ double fstengine_score(void *m, const char *x, const char *y, int directed) {
     }
 }
 
+double fstengine_branch_score(void *m, const char *parent, const char *child, int *wgd_count) {
+    try {
+        return score(*static_cast<Model *>(m), parent, child, true, wgd_count);
+    } catch (const std::exception &e) {
+        error = e.what();
+        return -1;
+    }
+}
+
 // After a matrix row: drop only the large per-string FSTs(suffix_cache). Keep the bounded exact scores.
 // The next row asks for many of the same chromosome pairs.
 void fstengine_finish_row(void *m) {

@@ -105,6 +105,7 @@ def main(input_df,
         nj_tree = input_tree
 
     final_tree = copy.deepcopy(nj_tree)
+    final_tree.branch_wgd_counts = None
 
     if ancestral_reconstruction:
         logger.info("Reconstructing ancestors.")
@@ -124,7 +125,8 @@ def main(input_df,
 
         ## Update branch lengths with ancestors
         logger.info("Updating branch lengths of final tree using ancestors.")
-        update_branch_lengths(final_tree, asymm_fst, ancestors, normal_name)
+        final_tree.branch_wgd_counts = update_branch_lengths(
+            final_tree, asymm_fst, ancestors, normal_name, record_wgds=use_fstengine)
     else:
         output_df = input_df.copy()
 
@@ -463,50 +465,51 @@ def infer_tree_topology(pairwise_distances, labels, normal_name):
     return tree
 
 
-def update_branch_lengths(tree, fst, ancestor_fsa, normal_name='diploid'):
-    """ Updates the branch lengths in the tree using the internal nodes supplied in the FSA dict.
-    For the fstengine (fst is a medicc.fstengine.ModelConfig) the dict holds copy-number strings
-    and the branch lengths are fstengine directed scores; an unreachable child raises MEDICCError.
+def update_branch_lengths(tree, fst, ancestor_fsa, normal_name='diploid', record_wgds=False):
+    """Update directed edge lengths from the resolved profiles.
+
+    With record_wgds and the fstengine model, also return a (parent, child) -> WGD
+    count mapping in evolutionary direction, including the edge from the normal.
     """
     if not isinstance(ancestor_fsa, dict):
-        raise MEDICCError("input ancestor_fsa to function update_branch_lengths has to be either a dict"
-                          "provided type is {}".format(type(ancestor_fsa)))
+        raise MEDICCError(f"Expected a dict of ancestral profiles, got {type(ancestor_fsa)}.")
 
-    if isinstance(fst, fstengine.ModelConfig):
-        model = fstengine.Model(fst)
+    model = fstengine.Model(fst) if isinstance(fst, fstengine.ModelConfig) else None
+    counts = {} if model is not None and record_wgds else None
 
-        def _distance_to_child(fst, ancestor_fsa, sample_1, sample_2):
-            distance = model.score(ancestor_fsa[sample_1], ancestor_fsa[sample_2], directed=True)
+    def update_edge(edge, parent, child):
+        x, y = ancestor_fsa[parent], ancestor_fsa[child]
+        if model is None:
+            distance = float(fstlib.score(fst, x, y))
+        else:
+            if counts is None:
+                distance = model.score(x, y, directed=True)
+            else:
+                distance, count = model.branch_score(x, y)
+                counts[parent, child] = count
             if not np.isfinite(distance):
-                raise MEDICCError(f"{sample_2} cannot be reached from {sample_1}.")
-            return distance
-    else:
-        model = None
+                raise MEDICCError(f"{child} cannot be reached from {parent}.")
+        logger.debug("Branch length from %s to %s: %s", parent, child, distance)
+        edge.branch_length = distance
 
-        def _distance_to_child(fst, ancestor_fsa, sample_1, sample_2):
-            return float(fstlib.score(fst, ancestor_fsa[sample_1], ancestor_fsa[sample_2]))
-
-    if len(ancestor_fsa) == 2:
-        child_clade = [x for x in tree.find_clades() if x.name is not None and x.name != normal_name][0]
-        child_clade.branch_length = _distance_to_child(fst, ancestor_fsa, normal_name, child_clade.name)
-
-    for clade in tree.find_clades():
-        if clade.name is None:
-            continue
-        children = clade.clades
-        if len(children) != 0:
-            for child in children:
-                if child.name == normal_name:  # exception: evolution goes from diploid to internal node
-                    logger.debug(f'Updating MRCA branch length from {child.name} to {clade.name}')
-                    brs = _distance_to_child(fst, ancestor_fsa, child.name, clade.name)
-                else:
-                    logger.debug(f'Updating branch length from {clade.name} to {child.name}')
-                    brs = _distance_to_child(fst, ancestor_fsa, clade.name, child.name)
-                logger.debug(f'branch length: {brs}')
-                child.branch_length = brs
-
-    if model is not None:
-        model.close()
+    try:
+        if len(ancestor_fsa) == 2:
+            child = next(node for node in tree.get_terminals() if node.name != normal_name)
+            update_edge(child, normal_name, child.name)
+        else:
+            for clade in tree.find_clades():
+                if clade.name is None:
+                    continue
+                for child in clade.clades:
+                    if child.name == normal_name:
+                        # Before rerooting, the normal tip carries the normal -> MRCA edge.
+                        update_edge(child, normal_name, clade.name)
+                    else:
+                        update_edge(child, clade.name, child.name)
+    finally:
+        if model is not None:
+            model.close()
+    return counts
 
 
 def summarize_patient(tree, pdm, sample_labels, normal_name='diploid', events_df=None):

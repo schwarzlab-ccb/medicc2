@@ -59,6 +59,7 @@ def library():
         'fstengine_join': (p, [p, p, p]),
         'fstengine_resolve': (s, [p, s, p, ctypes.POINTER(d)]),
         'fstengine_score': (d, [p, s, s, i]),
+        'fstengine_branch_score': (d, [p, s, s, ctypes.POINTER(i)]),
         'fstengine_clear': (None, [p]),
         'fstengine_finish_row': (None, [p]),
     }
@@ -154,16 +155,40 @@ class Model:
         return profile.decode(), cost.value
 
     def score(self, x, y, directed=False):
-        """T(x, y) if ''directed'' (x is the parent), else K(x,y). inf if impossible"""
-        self.check_open()
-        self.check_profile(x)
-        self.check_profile(y)
-        if len(x) != len(y) or any((a == 'X') != (b == 'X') for a, b in zip(x, y)):
-            raise ValueError("Profiles have different chromosome layouts.")
+        """Return the native score of two profiles of the same layout.
+
+        Args:
+            x (str), y (str): Copy-number profiles, chromosomes separated by X.
+            directed (bool): If True, the branch score from parent x to child y;
+                otherwise the symmetric distance (x and y descend from a common ancestor).
+
+        Returns:
+            float: The score; inf if y cannot be reached.
+
+        Raises:
+            ValueError: If the profiles are invalid or their layouts differ.
+        """
+        self._check_pair(x, y)
         value = self.lib.fstengine_score(self.handle, x.encode(), y.encode(), directed)
         if value < 0:
             raise RuntimeError(self.lib.am_error().decode())
         return value
+
+    def _check_pair(self, x, y):
+        self.check_open()
+        self.check_profile(x)
+        self.check_profile(y)
+        if len(x) != len(y) or any((a == 'X') != (b == 'X') for a, b in zip(x, y)):
+            raise ValueError("Profiles have different chromosome layouts")
+
+    def branch_score(self, parent, child):
+        """Return (directed score, fewest WGDs attaining it), or (inf, None) if unreachable."""
+        self._check_pair(parent, child)
+        count = ctypes.c_int()
+        score = self.lib.fstengine_branch_score(self.handle, parent.encode(), child.encode(), ctypes.byref(count))
+        if score < 0:
+            raise RuntimeError(self.lib.am_error().decode())
+        return score, count.value if count.value >= 0 else None
 
     def _finish_row(self):
         """Release row-local FSTs; keep the bounded exact-score cache (the scheduler, per row)."""

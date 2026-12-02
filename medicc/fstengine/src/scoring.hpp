@@ -79,7 +79,7 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
 }
 
 // The minimum over all WGD choices of (WGD charge + sum of the chromosome scores).
-static double score(Model &m, const std::string &x, const std::string &y, bool directed) {
+static double score(Model &m, const std::string &x, const std::string &y, bool directed, int *wgd_count=nullptr) {
     compatible(x, y);
     // One entry per chromosome: [(chr_1_x, chr_1_y), (chr_2_x, chr_2_y), ...] (the X is dropped:
     // A and AD restart there). Inside a chromosome, a column equal to the previous one in BOTH
@@ -122,20 +122,22 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
                     cache_score(m, score_key(a, b, k, j, directed), lower);
             }
     }
-
-    auto [branches, best] = branch_order(m, bounds, directed);
+    // Every finite initial upper bound already has a feasible WGD count.
+    int best_branch = -1;
+    auto [branches, best] = branch_order(m, bounds, directed, &best_branch);
     for (auto [lower, branch] : branches) {
-        if (lower >= best) // a scalar needs a strictly better branch
+        double limit = wgd_count && branch < best_branch ? best : best - 1;
+        if (!std::isfinite(lower) || lower > limit)
             continue;
         // bound: a lower bound of this branch that becomes exact chromosome by chromosome
         //   bound = k + j + exact(pieces searched so far) + lower(pieces not searched yet)
         double bound = lower;
         int k = branch / 3, j = branch % 3;
         for (size_t i = 0; i < chromosomes.size(); ++i) {
-            if (bound >= best)
+            if (bound > limit)
                 break;
             double before = bounds[i].lower[branch], other = bound - before;
-            double room = std::min(best - other - 1, bounds[i].upper[branch] - 1);
+            double room = std::min(limit - other, bounds[i].upper[branch] - 1);
             double value = fixed(m, chromosomes[i].first, chromosomes[i].second, k, j, directed, room);
             if (!std::isfinite(value) && room == bounds[i].upper[branch] - 1) {
                 value = bounds[i].upper[branch];
@@ -147,7 +149,12 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
             }
             bound += value - before; // this piece: swap its lower bound for its exact value
         }
-        best = std::min(best, bound);
+        if (std::isfinite(bound) && bound <= limit) {
+            best = bound;
+            best_branch = branch;
+        }
     }
+    if (wgd_count)
+        *wgd_count = best_branch;
     return best;
 }

@@ -253,7 +253,7 @@ message_bounds(Model &model, const std::vector<std::pair<Message, Message>> &par
     return out;
 }
 static std::pair<std::vector<std::pair<double, int>>, double>
-branch_order(Model &model, const std::vector<ChromosomeBounds> &chromosomes, bool directed) {
+branch_order(Model &model, const std::vector<ChromosomeBounds> &chromosomes, bool directed, int *best_branch = nullptr) {
     // Set a starting best from the upper bounds.
     // Sort the 9 WGD choices so the most promising one
     // (the choice that has the lowest lower bound) comes first.
@@ -267,8 +267,11 @@ branch_order(Model &model, const std::vector<ChromosomeBounds> &chromosomes, boo
                 lower += chromosome.lower[branch];
                 upper += chromosome.upper[branch];
             }
-            if (upper < best)
+            if (upper < best) {
                 best = upper;
+                if (best_branch)
+                    *best_branch = branch;
+            }
             order.emplace_back(lower, branch);
         }
 
