@@ -60,6 +60,8 @@ def library():
         'fstengine_resolve': (s, [p, s, p, ctypes.POINTER(d)]),
         'fstengine_score': (d, [p, s, s, i]),
         'fstengine_branch_score': (d, [p, s, s, ctypes.POINTER(i)]),
+        'fstengine_history': (s, [p, s, s]),
+        'fstengine_history_from_score': (s, [p, s, s, d, i]),
         'fstengine_clear': (None, [p]),
         'fstengine_finish_row': (None, [p]),
     }
@@ -189,6 +191,38 @@ class Model:
         if score < 0:
             raise RuntimeError(self.lib.am_error().decode())
         return score, count.value if count.value >= 0 else None
+
+    def history(self, parent, child, *, branch_score=None):
+        """Return one minimum-cost ordered event history from ``parent`` to ``child``.
+
+        Pass the result of ``branch_score(parent, child)`` for the same profiles
+        and model to reuse its optimum during tracing.
+
+        Returns:
+            tuple: (score, stages) where stages is a list of dicts with the keys
+            'type' ('loss', 'gain' or 'wgd'), 'before' and 'after' (profiles).
+
+        Raises:
+            RuntimeError: If no finite history exists.
+        """
+        self.check_open()
+        self.check_profile(parent)
+        self.check_profile(child)
+        if branch_score is None:
+            text = self.lib.fstengine_history(self.handle, parent.encode(), child.encode())
+        else:
+            score, count = branch_score
+            if count is None:
+                raise RuntimeError("No finite directed history")
+            if count not in range(3):
+                raise ValueError("Expected a WGD count of 0, 1, or 2")
+            text = self.lib.fstengine_history_from_score(self.handle, parent.encode(), child.encode(), score, count)
+        if text is None:
+            raise RuntimeError(self.lib.am_error().decode())
+        lines = text.decode().splitlines()
+        return float(lines[0]), [dict(zip(('type', 'before', 'after'), line.split('\t')))
+                                 for line in lines[1:]]
+
 
     def _finish_row(self):
         """Release row-local FSTs; keep the bounded exact-score cache (the scheduler, per row)."""
