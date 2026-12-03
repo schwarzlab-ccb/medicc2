@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   unit-tests:
-    name: Unit tests (FST)
+    name: Unit tests (FSTs, fstengine, NNI, FastME)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -34,8 +34,10 @@ jobs:
           pip install pytest pytest-timeout pyranges
           pip install -e .
 
-      - name: Run FST unit tests
-        run: pytest medicc/test_fsts.py -v
+      - name: Run unit tests
+        run: |
+          pytest medicc/test_fsts.py medicc/test_fstengine.py medicc/test_nni.py medicc/test_fastme.py -v \
+            --timeout=600
 
   integration-tests:
     name: Integration tests
