@@ -6,7 +6,7 @@ import pandas as pd
 from Bio.Phylo.Consensus import _BitString, get_support
 
 from medicc import io, tools
-from medicc.core import main
+from medicc.core import MEDICCError, main
 
 # tqdm can be used for progress bars
 try: 
@@ -17,6 +17,8 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+MIN_BOOTSTRAP_NR = 5
+
 def chr_wise_bootstrap_df(input_df):
     """Creates a bootstrap dataframe based on the original data. From the N original chromosomes in
     the dataset we draw N chromosomes *with* replacement to create a new bootstrap dataframe.
@@ -25,12 +27,10 @@ def chr_wise_bootstrap_df(input_df):
     chroms = input_df.index.get_level_values('chrom').unique()
     cur_chroms = np.random.choice(chroms, len(chroms), replace=True)
 
-    bootstrap_df = pd.DataFrame(columns=input_df.reset_index().columns)
-
-    for i, cur_chrom in enumerate(cur_chroms):
-        cur_data = input_df.reset_index().loc[(input_df.reset_index()['chrom'] == cur_chrom).values]
-        cur_data['chrom'] = 'chr{}'.format(i+1)
-        bootstrap_df = pd.concat([bootstrap_df, cur_data])
+    input_long = input_df.reset_index()
+    bootstrap_df = pd.concat([input_long.loc[(input_long['chrom'] == cur_chrom).values]
+                             .assign(chrom='chr{}'.format(i + 1))
+                              for i, cur_chrom in enumerate(cur_chroms)])
 
     bootstrap_df['chrom'] = tools.format_chromosomes(bootstrap_df['chrom'])
     bootstrap_df[['start', 'end']] = bootstrap_df[['start', 'end']].astype(int)
@@ -153,14 +153,20 @@ def run_bootstrap(input_df,
                   seed=None,
                   normal_name='diploid',
                   show_progress=True,
-                  n_cores=None):
+                  n_cores=None,
+                  fst=None):
     """Run a given number of bootstrapping steps on the original data. 
 
     From the original data either a set of chromosome-wise bootstrap or segment-wise jackknife datasets
     are created. For every one of these datasets the optimal MEDICC tree is reconstructed and added
     to a tree dataframe. If the original tree is provided support values for the individual branches
     are calculated.
+    If fst is supplied, each resample uses that model. Otherwise wgd controls
+    the built-in model. At least five resamples are required.
     """
+    if N_bootstrap is None or N_bootstrap < MIN_BOOTSTRAP_NR:
+        raise MEDICCError(f"The number of bootstrap runs must be at least {MIN_BOOTSTRAP_NR} "
+                          f"(got {N_bootstrap}).")
 
     # tqdm can be used for progress bars
     try:
@@ -185,10 +191,8 @@ def run_bootstrap(input_df,
     if seed is not None:
         np.random.seed(seed)
 
-    if wgd:
-        fst = io.read_fst()
-    else:
-        fst = io.read_fst(no_wgd=True)
+    if fst is None:
+        fst = io.read_fst(no_wgd=not wgd)
 
     if original_tree is not None:
         trees = {original_tree: [0, 'original']}

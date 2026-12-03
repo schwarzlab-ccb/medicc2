@@ -78,7 +78,7 @@ parser.add_argument("--bootstrap-nr",
                     dest='bootstrap_nr',
                     default=None,
                     required=False,
-                    help="Number of bootstrap runs to perform")
+                    help="Number of bootstrap runs to perform (at least 5)")
 parser.add_argument("--prefix", '-p', type=str, dest='prefix', default=None,
                     help='Output prefix to be used (default: input filename).', required=False)
 parser.add_argument("--no-wgd", action='store_true', default=False, dest='no_wgd',
@@ -147,6 +147,8 @@ if args.prune_weight > 0 and args.fst is None:
     parser.error("--prune-weight > 0 is not supported by the built-in model yet (work in progress).")
 if args.fst is not None and args.events:
     parser.error("--events cannot be combined with --fst: an arbitrary FST has no event labels.")
+if args.bootstrap_nr is not None and args.bootstrap_nr < medicc.bootstrap.MIN_BOOTSTRAP_NR:
+    parser.error(f"--bootstrap-nr must be at least {medicc.bootstrap.MIN_BOOTSTRAP_NR}.")
 
 if args.verbose:
     logging.getLogger('medicc').setLevel(logging.INFO)
@@ -279,7 +281,8 @@ if args.bootstrap_nr is not None:
                                                                       N_bootstrap=args.bootstrap_nr, 
                                                                       method=args.bootstrap_method,
                                                                       normal_name=normal_name,
-                                                                      n_cores=args.n_cores)
+                                                                      n_cores=args.n_cores,
+                                                                      fst=fst)
 
     logger.info('Writing bootstrap output')
     with open(os.path.join(output_dir, output_prefix + "_bootstrap_trees_df.pickle"), 'wb') as f:
