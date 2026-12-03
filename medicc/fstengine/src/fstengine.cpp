@@ -18,11 +18,12 @@
 #include "messages.hpp"
 #include "scoring.hpp"
 #include "bounds.hpp"
+#include "history.hpp"
 
 // Read the model parts file. Blocks: "NAME n start narcs", one line of n final
 // weights (INF = not final), then narcs lines "source ilabel olabel weight target".
 // File labels are 0..8 and X = 9; the engine adds 1 because label 0 is epsilon in OpenFST.
-// Only A and AD are kept; other blocks are read and skipped.
+// Keep A and AD for scoring, and L_LOH and G for event histories.
 static Model load_model(const char *path) {
     std::ifstream in(path);
     if (!in)
@@ -55,9 +56,22 @@ static Model load_model(const char *path) {
             m.a = std::move(f);
         else if (name == "AD")
             m.ad = std::move(f);
+        else if (name == "L_LOH")
+            m.loss = std::move(f);
+        else if (name == "G")
+            m.gain = std::move(f);
     }
     if (m.a.NumStates() == 0 || m.ad.NumStates() == 0)
         throw std::runtime_error("Model file has no A or AD");
+    if (m.loss.NumStates() == 0 || m.gain.NumStates() == 0)
+        throw std::runtime_error("Model file has no L_LOH or G");
+    // One state accepts every capped doubling, including the separator.
+    const int state = m.doubling.AddState();
+    m.doubling.SetStart(state);
+    m.doubling.SetFinal(state, W::One());
+    for (int cn = 0; cn <= 8; ++cn)
+        m.doubling.AddArc(state, Arc(cn + 1, std::min(2 * cn, 8) + 1, W::One(), state));
+    m.doubling.AddArc(state, Arc(label('X'), label('X'), W::One(), state));
     // a_even: the states of A, but only the arcs that read an even copy number or X
     // (label = CN + 1, X = 10)
     for (int q = 0; q < m.a.NumStates(); ++q)
@@ -157,7 +171,30 @@ double fstengine_branch_score(void *m, const char *parent, const char *child, in
     }
 }
 
-// After a matrix row: drop only the large per-string FSTs(suffix_cache). Keep the bounded exact scores.
+const char *fstengine_history(void *p, const char *x, const char *y) {
+    try {
+        auto &model = *static_cast<Model *>(p);
+        output = history(model, x, y);
+        return output.c_str();
+    } catch (const std::exception &e) {
+        error = e.what();
+        return nullptr;
+    }
+}
+
+const char *fstengine_history_from_score(void *p, const char *x, const char *y, double event_count, int wgd_count) {
+    try {
+        std::string parent(x), child(y);
+        compatible(parent, child);
+        output = history_from_score(*static_cast<Model *>(p), parent, child, event_count, wgd_count);
+        return output.c_str();
+    } catch (const std::exception &e) {
+        error = e.what();
+        return nullptr;
+    }
+}
+
+// After a matrix row: drop only the large per-string FSTs (suffix_cache). Keep the bounded exact scores.
 // The next row asks for many of the same chromosome pairs.
 void fstengine_finish_row(void *m) {
     static_cast<Model *>(m)->suffix_cache.clear();

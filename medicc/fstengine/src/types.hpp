@@ -34,6 +34,7 @@ struct Model {
     // a_even: A with only even input copy numbers (and X). After a WGD every copy number is
     // even (2c, capped at 8), so the A after the last WGD can be a_even.
     Vec a_even;
+    Vec loss, gain, doubling;
     int max_wgds = 2;
     // A o (one CN string), with its forward / backward distances, per string ("A"/"E" + string).
     // Built by suffix_data() (pair_filter.hpp); large, so the scheduler clears it after each row.
