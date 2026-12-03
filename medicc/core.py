@@ -1,10 +1,13 @@
 import copy
 import logging
 import os
+import shutil
+import subprocess
+import tempfile
 from functools import lru_cache
 from itertools import combinations
 
-import Bio
+import Bio.Phylo
 import fstlib
 import numpy as np
 import pandas as pd
@@ -15,6 +18,9 @@ from medicc import fstengine, io, nj, tools, event_reconstruction
 
 # prepare logger 
 logger = logging.getLogger(__name__)
+
+TREE_METHODS = ('fastme', 'nj')
+FASTME_SEED = 104000
 
 
 def main(input_df,
@@ -29,7 +35,12 @@ def main(input_df,
          no_wgd=False,
          total_cn=False,
          n_cores=None,
-         reconstruct_events=False):
+         reconstruct_events=False,
+         nni=False,
+         nni_max_iter=None,
+         nni_trace=None,
+         tree_method='fastme',
+         fastme='fastme'):
     """ MEDICC Main Method
 
     asymm_fst is the model from medicc.io.read_fst: the fstengine (medicc.fstengine.ModelConfig)
@@ -37,12 +48,34 @@ def main(input_df,
     to gains and losses. Event reconstruction (reconstruct_events=True) uses the built-in
     model's event histories. A custom FST has no event labels.
     Raises MEDICCError for unsupported options.
+
+    nni=True refines the topology of the inferred (or provided) tree with nearest-neighbour
+    interchanges (see medicc.nni.nni_search) that minimise the total tree length after ancestor
+    reconstruction; nni_max_iter caps the number of evaluated candidate topologies. The returned
+    final tree, ancestors and events are those of the refined tree. If nni_trace is a list, the
+    accepted NNI steps (dicts with step, tree_length, evaluated) are appended to it. NNI requires
+    ancestral_reconstruction=True.
+
+    Without input_tree the topology is inferred from the pairwise distances with tree_method
+    'fastme' (FastME, the default) or 'nj' (neighbour joining), see infer_tree_topology; fastme is
+    the FastME executable (name on PATH or path). If FastME cannot be used (fewer than 4 samples
+    or executable not found), a warning is logged and neighbour joining is used instead (see
+    select_tree_method). An unknown tree_method raises MEDICCError.
     """
+    if nni and not ancestral_reconstruction:
+        raise MEDICCError("NNI requires ancestral reconstruction (it cannot be used with topology only).")
+    if nni_max_iter is not None and nni_max_iter < 1:
+        raise MEDICCError("nni_max_iter must be at least 1.")
+
+    check_tree_method(tree_method)
+    sample_labels = input_df.index.get_level_values('sample_id').unique()
+    if input_tree is None:
+        tree_method, fastme = select_tree_method(tree_method, fastme, len(sample_labels))
+
     use_fstengine = isinstance(asymm_fst, fstengine.ModelConfig)
     if reconstruct_events and not use_fstengine:
         raise MEDICCError("Event reconstruction is not available for a custom FST "
                           "(an arbitrary FST has no event labels).")
-    sample_labels = input_df.index.get_level_values('sample_id').unique()
 
     ## Validate input
     logger.info("Validating input.")
@@ -80,7 +113,8 @@ def main(input_df,
 
         logger.info("Inferring tree topology.")
         nj_tree = infer_tree_topology(
-            pairwise_distances.values, pairwise_distances.index, normal_name=normal_name)
+            pairwise_distances.values, pairwise_distances.index, normal_name=normal_name,
+            method=tree_method, fastme=fastme)
     else:
         logger.info("Tree provided, using it. No pairwise distance matrix is calculated!")
 
@@ -104,6 +138,16 @@ def main(input_df,
 
     final_tree = copy.deepcopy(nj_tree)
     final_tree.branch_wgd_counts = None
+
+    if nni:
+        logger.info("Refining tree topology with NNI.")
+        final_tree, trace = medicc.nni.nni_search(
+            final_tree,
+            lambda tree: reconstructed_tree_length(tree, FSA_dict, asymm_fst, normal_name,
+                                                   prune_weight, n_cores),
+            max_iter=nni_max_iter, normal_name=normal_name)
+        if nni_trace is not None:
+            nni_trace.extend(trace)
 
     if ancestral_reconstruction:
         logger.info("Reconstructing ancestors.")
@@ -140,6 +184,23 @@ def main(input_df,
         events_df = None
 
     return sample_labels, pairwise_distances, nj_tree, final_tree, output_df, events_df
+
+
+def reconstructed_tree_length(tree, samples_dict, fst, normal_name='diploid', prune_weight=0,
+                              n_cores=None):
+    """Total tree length of a tree after ancestor reconstruction (the score of the NNI search).
+
+    The ancestors are reconstructed and the branch lengths updated exactly as in main(), on a
+    copy of the tree; the result is the sum of all branch lengths. samples_dict and fst are as
+    for medicc.reconstruct_ancestors. Raises the errors of reconstruct_ancestors and
+    update_branch_lengths.
+    """
+    tree = copy.deepcopy(tree)
+    ancestors = medicc.reconstruct_ancestors(tree=tree, samples_dict=samples_dict, fst=fst,
+                                             normal_name=normal_name, prune_weight=prune_weight,
+                                             n_cores=n_cores)
+    update_branch_lengths(tree, fst, ancestors, normal_name)
+    return float(sum(child.branch_length for clade in tree.find_clades() for child in clade.clades))
 
 
 def _check_fstengine_options(input_df, model_config, prune_weight, no_wgd, total_cn):
@@ -431,9 +492,39 @@ def calc_pairwise_distance_matrix(model_fst, cn_str_dict, parallel_run=True):
     return pdm
 
 
-def infer_tree_topology(pairwise_distances, labels, normal_name):
+def infer_tree_topology(pairwise_distances, labels, normal_name, method='fastme', fastme='fastme'):
+    """Infers the tree topology from the pairwise distances.
+
+    method 'fastme' builds a balanced minimum evolution tree with FastME and refines it with
+    FastME's own NNI and SPR moves (fixed seed, so the result is deterministic). FastME needs at
+    least 4 samples; 3 samples have only one unrooted topology, which is built by neighbour
+    joining. If FastME is not found or fails, a warning is logged and neighbour joining is used
+    instead. method 'nj' uses neighbour joining. The tree is rooted on the normal sample and its
+    internal nodes are named internal1, internal2, ... For 2 samples the tree is a single branch.
+
+    Args:
+        pairwise_distances (numpy.ndarray): Symmetric distance matrix in the order of labels.
+        labels (list): Sample names.
+        normal_name (str): Name of the normal sample.
+        method (str, optional): 'fastme' or 'nj'. Defaults to 'fastme'.
+        fastme (str, optional): FastME executable (name on PATH or path). Defaults to 'fastme'.
+
+    Returns:
+        Bio.Phylo.PhyloXML.Phylogeny: The tree.
+
+    Raises:
+        MEDICCError: If method is unknown.
+    """
+    check_tree_method(method)
     if len(labels) > 2:
-        tree = nj.NeighbourJoining(pairwise_distances, labels).tree
+        tree = None
+        if method == 'fastme' and len(labels) > 3:
+            try:
+                tree = _run_fastme(pairwise_distances, labels, fastme)
+            except MEDICCError as e:
+                logger.warning(f"FastME could not be used, using neighbour joining instead. {e}")
+        if tree is None:
+            tree = nj.NeighbourJoining(pairwise_distances, labels).tree
 
         tmpsearch = [c for c in tree.find_clades(name = normal_name)]
         normal_node = tmpsearch[0]
@@ -450,6 +541,89 @@ def infer_tree_topology(pairwise_distances, labels, normal_name):
         tree = Bio.Phylo.PhyloXML.Phylogeny(root=clade_ancestor)
         tree.root_with_outgroup(normal_name)
 
+    return tree
+
+
+def check_tree_method(method):
+    """Raises MEDICCError if method is not a tree inference method (TREE_METHODS)."""
+    if method not in TREE_METHODS:
+        raise MEDICCError(f"Unknown tree method '{method}'. Choose one of {', '.join(TREE_METHODS)}.")
+
+
+def select_tree_method(method, fastme, n_samples):
+    """Returns the tree method that will be used and the FastME executable to use with it.
+
+    For method 'fastme' this checks that FastME can be used: it needs at least 4 samples
+    (n_samples includes the normal) and the executable fastme (name on PATH or path) must be
+    found. Otherwise a warning is logged and ('nj', None) is returned, so neighbour joining is
+    used. Raises MEDICCError if method is unknown.
+    """
+    check_tree_method(method)
+    if method != 'fastme':
+        return method, fastme
+    if n_samples < 4:
+        logger.warning(f"FastME needs at least 4 samples ({n_samples} given), "
+                       "using neighbour joining instead.")
+        return 'nj', None
+    try:
+        return method, find_fastme(fastme)
+    except MEDICCError as e:
+        logger.warning(f"FastME was not found, using neighbour joining instead. {e}")
+        return 'nj', None
+
+
+def find_fastme(executable='fastme'):
+    """Returns the full path of the FastME executable.
+
+    executable is a name looked up on PATH or a path. Raises MEDICCError if it is not found or
+    not executable.
+    """
+    path = shutil.which(str(executable))
+    if path is None:
+        raise MEDICCError(f"FastME executable '{executable}' was not found or is not executable. "
+                          "Install FastME (conda package 'fastme' from bioconda) or give its "
+                          "path with --fastme (python: fastme=PATH).")
+    return path
+
+
+def _run_fastme(pairwise_distances, labels, fastme):
+    """Runs FastME (BME, NNI and SPR, fixed seed) in a temporary directory and returns its
+    unrooted tree with internal nodes named internal1, internal2, ... (children before parents,
+    the trifurcating root last)."""
+    executable = find_fastme(fastme)
+    labels = list(labels)
+    # FastME gets short unique names, so that any sample name works (FastME limits names to
+    # 64 bytes, and whitespace or Newick punctuation would break the PHYLIP and Newick files)
+    fastme_labels = [f"T{i:08d}" for i in range(len(labels))]
+    original_label = dict(zip(fastme_labels, labels))
+
+    width = max(len(label) for label in fastme_labels) + 1
+    lines = [str(len(labels))]
+    for label, row in zip(fastme_labels, np.asarray(pairwise_distances, dtype=float)):
+        lines.append(label.ljust(width) + ' '.join(f"{value:.5f}" for value in row))
+
+    command = [executable, '-i', 'D.phy', '-o', 'T.nwk', '-m', 'B', '-n', '-s', '-T', '1',
+               '-z', str(FASTME_SEED)]
+    logger.debug(f"Running {' '.join(command)}")
+    with tempfile.TemporaryDirectory(prefix='medicc-fastme-') as tmpdir:
+        with open(os.path.join(tmpdir, 'D.phy'), 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        process = subprocess.run(command, cwd=tmpdir, capture_output=True, text=True)
+        tree_file = os.path.join(tmpdir, 'T.nwk')
+        if process.returncode != 0 or not os.path.exists(tree_file):
+            raise MEDICCError(f"FastME failed (exit code {process.returncode}):\n"
+                              f"{process.stdout}{process.stderr}")
+        newick_tree = Bio.Phylo.read(tree_file, 'newick')
+
+    tree = Bio.Phylo.PhyloXML.Phylogeny(root=Bio.Phylo.PhyloXML.Clade.from_clade(newick_tree.root))
+    terminals = tree.get_terminals()
+    if sorted(c.name for c in terminals) != sorted(fastme_labels):
+        raise MEDICCError("The FastME tree does not contain exactly the input samples.")
+    for clade in terminals:
+        clade.name = original_label[clade.name]
+    for i, clade in enumerate(tree.get_nonterminals(order='postorder')):
+        clade.name = f"internal{i + 1}"
+    tree.root.branch_length = 0
     return tree
 
 

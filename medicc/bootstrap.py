@@ -6,7 +6,7 @@ import pandas as pd
 from Bio.Phylo.Consensus import _BitString, get_support
 
 from medicc import io, tools
-from medicc.core import MEDICCError, main
+from medicc.core import MEDICCError, main, select_tree_method
 
 # tqdm can be used for progress bars
 try: 
@@ -128,7 +128,8 @@ def compare_trees(tree1, tree2, fail_on_different_terminals=True):
     return _bitstrs(tree1) == _bitstrs(tree2)
 
 
-def _single_bootstrap_run(input_df, fst, bootstrap_method, i, N_bootstrap, normal_name='diploid'):
+def _single_bootstrap_run(input_df, fst, bootstrap_method, i, N_bootstrap, normal_name='diploid',
+                          tree_method='fastme', fastme='fastme'):
     cur_df = bootstrap_method(input_df)
     _, _, _, cur_final_tree, _, _ = main(
         input_df=cur_df,
@@ -136,7 +137,9 @@ def _single_bootstrap_run(input_df, fst, bootstrap_method, i, N_bootstrap, norma
         normal_name=normal_name,
         input_tree=None,
         ancestral_reconstruction=False,
-        chr_separator='X')
+        chr_separator='X',
+        tree_method=tree_method,
+        fastme=fastme)
 
     if (i+1) % (N_bootstrap//5) == 0:
         logger.info('{}/{} ({}%) bootstrap runs completed'.format(i + 1, N_bootstrap, 
@@ -154,7 +157,9 @@ def run_bootstrap(input_df,
                   normal_name='diploid',
                   show_progress=True,
                   n_cores=None,
-                  fst=None):
+                  fst=None,
+                  tree_method='fastme',
+                  fastme='fastme'):
     """Run a given number of bootstrapping steps on the original data. 
 
     From the original data either a set of chromosome-wise bootstrap or segment-wise jackknife datasets
@@ -162,11 +167,16 @@ def run_bootstrap(input_df,
     to a tree dataframe. If the original tree is provided support values for the individual branches
     are calculated.
     If fst is supplied, each resample uses that model. Otherwise wgd controls
-    the built-in model. At least five resamples are required.
+    the built-in model. At least five resamples are required. tree_method ('fastme' or 'nj')
+    and fastme (the FastME executable) select how the bootstrap trees are inferred (see
+    medicc.core.infer_tree_topology). If FastME cannot be used, one warning is logged and all
+    bootstrap trees are inferred with neighbour joining.
     """
     if N_bootstrap is None or N_bootstrap < MIN_BOOTSTRAP_NR:
         raise MEDICCError(f"The number of bootstrap runs must be at least {MIN_BOOTSTRAP_NR} "
                           f"(got {N_bootstrap}).")
+    n_samples = len(input_df.index.get_level_values('sample_id').unique())
+    tree_method, fastme = select_tree_method(tree_method, fastme, n_samples)
 
     # tqdm can be used for progress bars
     try:
@@ -206,13 +216,13 @@ def run_bootstrap(input_df,
         except ImportError:
             raise ImportError("joblib must be installed for parallelization")
         initial_trees = Parallel(n_jobs=n_cores)(delayed(_single_bootstrap_run)(
-            input_df, fst, bootstrap_method, i, N_bootstrap, normal_name)
+            input_df, fst, bootstrap_method, i, N_bootstrap, normal_name, tree_method, fastme)
             for i in range(N_bootstrap))
     else:
         initial_trees = []
         for i in tqdm(range(N_bootstrap), disable=not show_progress):
             cur_tree = _single_bootstrap_run(
-                input_df, fst, bootstrap_method, i, N_bootstrap, normal_name)
+                input_df, fst, bootstrap_method, i, N_bootstrap, normal_name, tree_method, fastme)
             initial_trees.append(cur_tree)
 
     # delete duplicate trees

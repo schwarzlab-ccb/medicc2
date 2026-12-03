@@ -8,6 +8,7 @@ import medicc.core
 import medicc.fstengine
 import medicc.io
 import medicc.nj
+import medicc.nni
 import medicc.plot
 import medicc.sim
 import medicc.stats

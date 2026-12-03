@@ -74,6 +74,7 @@ def test_medicc_distance_speed_up():
                                                 f"Expected {distance_true}, got {distance_short}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_simple_example():
     "Testing small example"
     output_dir = 'examples/test_output'
@@ -111,6 +112,7 @@ def test_medicc_with_simple_example():
     assert (events_df['type'] == 'loss').sum() == 3, f"Number of losses in events_df is not 3 but {(events_df['type'] == 'loss').sum()}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_testing_example():
     "Testing testing example"
     output_dir = 'examples/test_output'
@@ -142,6 +144,7 @@ def test_medicc_with_testing_example():
     assert output_df['is_loss'].sum() == 216, f"Number of losses in _final_cn_profiles.tsv is not 216 but {output_df['is_loss'].sum()}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_testing_example_total_copy_numbers():
     "Testing small example"
     output_dir = 'examples/test_output_total_cn'
@@ -171,6 +174,7 @@ def test_medicc_with_testing_example_total_copy_numbers():
     assert nr_events == tree_size, f"Number of events is {nr_events}, but tree size is {tree_size}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_testing_example_parallelization():
     "Testing small example"
     output_dir = 'examples/test_output_parallelization'
@@ -199,6 +203,7 @@ def test_medicc_with_testing_example_parallelization():
     assert nr_events == tree_size, f"Number of events is {nr_events}, but tree size is {tree_size}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_testing_example_parallelization():
     "Testing small example"
     output_dir = 'examples/test_output_parallelization'
@@ -227,6 +232,7 @@ def test_medicc_with_testing_example_parallelization():
     assert nr_events == tree_size, f"Number of events is {nr_events}, but tree size is {tree_size}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_testing_example_nowgd():
     "Testing small example"
     output_dir = 'examples/test_output_nowgd'
@@ -256,6 +262,7 @@ def test_medicc_with_testing_example_nowgd():
     assert nr_events == tree_size, f"Number of events is {nr_events}, but tree size is {tree_size}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_testing_example_WGD_x2():
     "Testing small example"
     output_dir = 'examples/test_output_wgd_x2'
@@ -284,6 +291,7 @@ def test_medicc_with_testing_example_WGD_x2():
     assert nr_events == tree_size, f"Number of events is {nr_events}, but tree size is {tree_size}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_multiple_cores():
     "Testing small example"
     output_dir = 'examples/test_output_multiple_cores'
@@ -312,6 +320,7 @@ def test_medicc_with_multiple_cores():
     assert nr_events == tree_size, f"Number of events is {nr_events}, but tree size is {tree_size}"
 
 
+@pytest.mark.fastme
 def test_medicc_with_OV03_04():
     "Testing testing example"
     output_dir = 'examples/test_output_OV03_04'
@@ -339,6 +348,7 @@ def test_medicc_with_OV03_04():
         np.array(expected_files)[~np.array(all_files_exist)])
 
 
+@pytest.mark.fastme
 def test_medicc_with_bootstrap():
     "Testing bootstrap workflow"
     output_dir = 'examples/test_output_bootstrap'
@@ -363,6 +373,7 @@ def test_medicc_with_bootstrap():
 gundem_et_al_2015_patients = ['PTX004', 'PTX005', 'PTX006', 'PTX007', 'PTX008', 
                               'PTX009', 'PTX010', 'PTX011', 'PTX012', 'PTX013']
 extra_condition = ['normal', 'no_wgd', 'total_cn', 'wgd_x2']
+@pytest.mark.fastme
 @pytest.mark.parametrize("patient", gundem_et_al_2015_patients)
 @pytest.mark.parametrize("extra_condition", extra_condition)
 def test_gundem_et_al_2015(patient, extra_condition):
@@ -407,6 +418,7 @@ def test_gundem_et_al_2015(patient, extra_condition):
 
 
 all_ipynb_notebooks = [x for x in os.listdir('notebooks') if '.ipynb' in x]
+@pytest.mark.fastme
 @pytest.mark.parametrize("notebook", all_ipynb_notebooks)
 def test_all_ipynb_notebooks(notebook):
     "Testing if all notebooks (with ending .ipynb) work"
