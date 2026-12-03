@@ -1,21 +1,141 @@
-"""Tests of the fstengine model (medicc.fstengine), the default model of MEDICC2."""
+"""Tests of the fstengine model (medicc.fstengine), the default model of MEDICC2.
+
+The engine answers are checked against references that share no code with it:
+
+* an OpenFST oracle (``FstOracle`` below) that pushes word languages through the literal
+  primitives L_LOH and G of medicc.factory and a capped doubling D, one chain A (D A)^k per
+  WGD count k <= 2;
+* a literal dynamic program over the L_LOH and G blocks of objects/ancestral_parts.txt;
+* the frozen two-bin answers in test_data/two_bin_oracle.npz.
+"""
 import io
+import math
 import os
 import pathlib
+import random
 import subprocess
 import sys
 
+import fstlib
 import numpy as np
 import pandas as pd
 import pytest
 from Bio import Phylo
 
 import medicc
-from medicc.fstengine import Model
+from medicc.fstengine import Model, ModelConfig, pairwise_distances, reconstruct
 from medicc.fstengine.model import PARTS_FILE
+from medicc.fstengine.shortening import pair, prepare
 
 ROOT = pathlib.Path(__file__).parent.parent.absolute()
+DATA = pathlib.Path(__file__).parent / 'test_data'
 INF = 100000000
+MAX_CN = 8
+MAX_WGDS = 2
+
+
+# --- independent OpenFST oracle ------------------------------------------------------------
+
+def _doubling(sym):
+    """Mandatory capped WGD: c -> min(2c, 8), X -> X, cost 1 once per genome."""
+    f = fstlib.Fst()
+    f.set_input_symbols(sym)
+    f.set_output_symbols(sym)
+    first, rest = f.add_state(), f.add_state()
+    f.set_start(first)
+    f.set_final(rest, 0)
+    for c in [str(i) for i in range(MAX_CN + 1)] + ['X']:
+        d = c if c == 'X' else str(min(2 * int(c), MAX_CN))
+        f.add_arc(first, (c, d, 1, rest))
+        f.add_arc(rest, (c, d, 0, rest))
+    return f
+
+
+def _minimal(f):
+    return fstlib.determinize(f.rmepsilon()).minimize()
+
+
+def _union(fsts):
+    out = None
+    for f in fsts:
+        out = f if out is None else out + f
+    return _minimal(out)
+
+
+def _total(f):
+    if f.start() < 0:
+        return math.inf
+    d = fstlib.shortestdistance(f, reverse=True)
+    return float(d[f.start()]) if f.start() < len(d) else math.inf
+
+
+def _words(f, sym):
+    out = {}
+    stack = [(f.start(), '', 0.0)]
+    while stack:
+        state, word, cost = stack.pop()
+        final = float(f.final(state))
+        if math.isfinite(final):
+            out[word] = min(out.get(word, math.inf), cost + final)
+        for arc in f.arcs(state):
+            stack.append((arc.nextstate, word + sym.find(arc.ilabel), cost + float(arc.weight)))
+    return out
+
+
+class FstOracle:
+    """Exact directed scores T(x, y), pair distances K(x, y) and optimal common ancestors.
+
+    The chains are never composed into one transducer: a weighted word language is pushed
+    through one primitive at a time and determinized, so only reachable words remain. The
+    union of the chains keeps the minimum cost of every word (the "+" of P).
+    """
+
+    def __init__(self, wgds=MAX_WGDS):
+        self.sym = medicc.create_symbol_table(MAX_CN, 'X')
+        parts = medicc.create_copynumber_fst(symbol_table=self.sym, sep='X', enable_wgd=False,
+                                             output_all=True)
+        a = [parts['L_LOH'], parts['G']]
+        self.chains = [a + [_doubling(self.sym), *a] * k for k in range(wgds + 1)]
+
+    def language(self, words):
+        return _union([fstlib.factory.from_string(w, final_weight=c, isymbols=self.sym,
+                                                  osymbols=self.sym) for w, c in words.items()])
+
+    def _push(self, words, reverse):
+        out = []
+        for chain in self.chains:
+            f = words
+            for p in (reversed(chain) if reverse else chain):
+                f = _minimal((p * f).project('input') if reverse else (f * p).project('output'))
+            out.append(f)
+        return _union(out)
+
+    def directed(self, x, y):
+        return _total(self._push(self.language({x: 0}), False) * self.language({y: 0}))
+
+    def kernel(self, x, y):
+        return _total(self._push(self.language({x: 0}), True) * self._push(self.language({y: 0}), True))
+
+    def optimum(self, a, b):
+        """All minimum-cost common ancestors z of a and b, with cost T(z, a) + T(z, b)."""
+        joint = self._push(self.language({a: 0}), True) * self._push(self.language({b: 0}), True)
+        if not math.isfinite(_total(joint)):
+            return {}
+        best = fstlib.determinize(joint)
+        best.prune(weight=0)
+        return {w: int(c) for w, c in _words(best, self.sym).items()}
+
+
+@pytest.fixture(scope='module')
+def oracle():
+    return FstOracle()
+
+
+@pytest.fixture(scope='module')
+def two_bin_oracle():
+    """All 81 two-bin profiles with frozen directed and undirected oracle distances."""
+    with np.load(DATA / 'two_bin_oracle.npz') as f:
+        return f['words'].tolist(), f['directed'], f['undirected']
 
 
 @pytest.fixture(scope='module')
@@ -52,6 +172,19 @@ def a_only_oracle():
     return words, directed, undirected
 
 
+def random_layout_pairs(n, seed, chromosomes=(1, 3), bins=(1, 3)):
+    """n random profile pairs with a shared chromosome layout."""
+    rng = random.Random(seed)
+    pairs = []
+    for _ in range(n):
+        layout = [rng.randint(*bins) for _ in range(rng.randint(*chromosomes))]
+        word = lambda: 'X'.join(''.join(rng.choice('012345678') for _ in range(k)) for k in layout)
+        pairs.append((word(), word()))
+    return pairs
+
+
+# --- helpers for pipeline tests -------------------------------------------------------------
+
 def branch_frame(parent, child, column='cn'):
     """Input DataFrame with the samples 'diploid' (parent) and 'sample' (child)."""
     rows = []
@@ -69,12 +202,145 @@ def run_medicc2(*args):
                           cwd=ROOT, timeout=600, env={**os.environ, 'MPLBACKEND': 'Agg'})
 
 
+def replay(frame, events, parent, child, column="cn"):
+    """Apply the event rows of one branch to the parent profile; return the result."""
+    current = frame.loc[parent, column].astype(int).copy()
+    for event in events.reset_index().sort_values('event_order').itertuples():
+        if event.type == 'wgd':
+            current = np.minimum(2 * current, MAX_CN)
+            continue
+        chrom = current.index.get_level_values('chrom') == event.chrom
+        start = current.index.get_level_values('start') >= event.start
+        end = current.index.get_level_values('end') <= event.end
+        inside = chrom & start & end
+        if event.type == 'loss':
+            current[inside] = np.maximum(current[inside] - 1, 0)
+        else:
+            current[inside] = np.where(current[inside] == 0, 0, current[inside] + 1)
+    return current
+
+
+# --- model parts and frozen answers ---------------------------------------------------------
+
+def test_model_parts_file_is_well_formed():
+    tokens = iter(pathlib.Path(PARTS_FILE).read_text().split())
+    seen = set()
+    for name in tokens:
+        seen.add(name)
+        states, start, count = (int(next(tokens)) for _ in range(3))
+        assert states > 0 and 0 <= start < states
+        [float(next(tokens)) for _ in range(states)]
+        for _ in range(count):
+            s, i, o, w, t = (int(next(tokens)) for _ in range(5))
+            assert 0 <= s < states and 0 <= t < states and 0 <= i <= 9 and 0 <= o <= 9 and w >= 0
+    assert {'L_LOH', 'G', 'A', 'AD'} <= seen
+
+
+def test_frozen_two_bin_answers_are_consistent(two_bin_oracle):
+    words, directed, undirected = two_bin_oracle
+    assert set(words) == {f"{a}{b}" for a in range(9) for b in range(9)}
+    assert np.array_equal(undirected, undirected.T)
+    assert np.all(np.diag(directed) == 0)
+    assert np.isinf(directed[words.index('00'), words.index('11')])  # no gain from 0
+    # K(x, y) = min_z T(z, x) + T(z, y), and every ancestor of two-bin words has two bins
+    assert np.array_equal(undirected, np.min(directed[:, :, None] + directed[:, None, :], axis=0))
+
+
+def test_oracle_examples(oracle):
+    assert oracle.directed('1X1', '8X8') == 4  # 2 gains + 2 WGDs
+    assert oracle.directed('22', '11') == 1    # one interval loss
+    assert oracle.directed('2X2', '1X1') == 2  # X breaks intervals
+    assert math.isinf(oracle.directed('0', '1'))
+    assert oracle.kernel('0', '1') == 1
+    assert oracle.optimum('11', '22') == {'11': 1, '22': 1}  # never the uncorrelated '12', '21'
+
+
+# --- scores ---------------------------------------------------------------------------------
+
+def test_two_bin_scores_match_frozen_oracle(two_bin_oracle):
+    words, directed, undirected = two_bin_oracle
+    with Model() as model:
+        for i, x in enumerate(words):
+            for j, y in enumerate(words):
+                assert model.score(x, y, directed=True) == directed[i, j], (x, y)
+                assert model.score(x, y) == undirected[i, j], (x, y)
+
+
+def test_random_scores_match_fst_oracle(oracle):
+    with Model() as model:
+        for x, y in random_layout_pairs(150, seed=11):
+            assert model.score(x, y, directed=True) == oracle.directed(x, y), (x, y)
+            assert model.score(x, y) == oracle.kernel(x, y), (x, y)
+
+
+def test_no_wgd_scores_match_a_only_oracle(a_only_oracle):
+    words, directed, undirected = a_only_oracle
+    with Model(ModelConfig(no_wgd=True)) as model:
+        for i, x in enumerate(words):
+            for j, y in enumerate(words):
+                assert model.score(x, y, directed=True) == directed[i, j], (x, y)
+                assert model.score(x, y) == undirected[i, j], (x, y)
+
+
+def test_scores_survive_cache_clearing():
+    pairs = random_layout_pairs(40, seed=3, chromosomes=(2, 4), bins=(2, 5))
+    with Model() as model:
+        first = [model.score(x, y) for x, y in pairs]
+        model._finish_row()
+        assert [model.score(x, y) for x, y in pairs] == first
+        model.clear()
+        assert [model.score(x, y) for x, y in pairs] == first
+    with Model() as fresh:
+        assert [fresh.score(x, y) for x, y in reversed(pairs)] == first[::-1]
+
+
+def test_shortening_keeps_scores():
+    assert pair(prepare('111X22'), prepare('122X44')) == ('11X2', '12X4')
+    assert pair(prepare('1XX1'), prepare('2XX2')) == ('1XX1', '2XX2')
+    with Model() as model:
+        for x, y in random_layout_pairs(60, seed=5, chromosomes=(1, 3), bins=(2, 6)):
+            short = pair(prepare(x), prepare(y))
+            assert model.score(x, y) == model.score(*short), (x, y, short)
+            assert model.score(x, y, directed=True) == model.score(*short, directed=True), (x, y, short)
+
+
+def test_invalid_input_is_rejected():
+    model = Model()
+    with pytest.raises(ValueError, match='copy numbers'):
+        model.score('19', '11')
+    with pytest.raises(ValueError, match='layouts'):
+        model.score('1X1', '11X')
+    with pytest.raises(TypeError):
+        Model('not a config')
+    model.close()
+    with pytest.raises(ValueError, match='Closed model'):
+        model.score('1', '1')
+
+
+# --- messages: join and resolve -------------------------------------------------------------
+
+def test_join_keeps_every_optimal_ancestor(oracle):
+    with Model() as model:
+        for x, y in random_layout_pairs(25, seed=7, chromosomes=(1, 2), bins=(1, 2)):
+            best = oracle.optimum(x, y)
+            if not best:
+                continue
+            left, right = model.string(x), model.string(y)
+            joined = model.join(left, right)
+            for z, cost in best.items():
+                assert model.resolve(z, joined) == (z, cost), (x, y, z)
+            for message in (joined, left, right):
+                message.close()
+
+
+# --- branch scores and WGD counts -----------------------------------------------------------
+
 def test_branch_scores_match_fixed_count_oracle(a_only_oracle):
     words, no_wgd, _ = a_only_oracle
     doubled = [words.index(''.join(str(min(8, 2 * int(c))) for c in word)) for word in words]
     # Extend each exact-k history by one WGD and one more loss/gain pass.
     costs = [no_wgd]
-    for _ in range(2):
+    for _ in range(MAX_WGDS):
         costs.append(1 + np.min(costs[-1][:, :, None] + no_wgd[doubled][None, :, :], axis=1))
     best = np.min(costs, axis=0)
     fewest = np.argmin(costs, axis=0)
@@ -83,6 +349,22 @@ def test_branch_scores_match_fixed_count_oracle(a_only_oracle):
             for j, child in enumerate(words):
                 count = fewest[i, j] if np.isfinite(best[i, j]) else None
                 assert model.branch_score(parent, child) == (best[i, j], count), (parent, child)
+
+
+@pytest.mark.parametrize('parent,child,expected', [
+    ('1', '2', (1, 0)),            # a gain ties a doubling: the fewest WGDs win
+    ('1X1', '2X2', (1, 1)),
+    ('2X2', '8X8', (2, 2)),
+    ('3537', '8255', (8, 1)),
+    ('101', '000', (1, 0)),        # one loss spans the zero
+    ('0', '1', (math.inf, None)),
+])
+def test_branch_score_examples(parent, child, expected):
+    with Model() as model:
+        assert model.branch_score(parent, child) == expected
+        assert model.score(parent, child, directed=True) == expected[0]
+    with Model(ModelConfig(no_wgd=True)) as model:
+        assert model.branch_score(parent, child)[1] in (0, None)
 
 
 def test_default_wgds_on_internal_and_terminal_edges():
@@ -99,6 +381,142 @@ def test_default_wgds_on_internal_and_terminal_edges():
         ('diploid', 'internal_1'): 0, ('internal_1', 'anchor'): 0,
         ('internal_1', 'internal_2'): 1, ('internal_2', 'leaf2'): 0, ('internal_2', 'leaf8'): 2}
 
+
+# --- histories and events -------------------------------------------------------------------
+
+@pytest.mark.parametrize('no_wgd', [False, True])
+def test_histories_are_continuous_and_reuse_branch_scores(no_wgd):
+    config = ModelConfig(no_wgd=no_wgd)
+    pairs = [('1', '2'), ('1X1', '2X2'), ('2X2', '8X8'), ('1XX2X', '2XX4X'), ('', '')]
+    pairs += random_layout_pairs(30, seed=13, chromosomes=(1, 3), bins=(1, 3))
+    with Model(config) as model:
+        for parent, child in pairs:
+            score, count = model.branch_score(parent, child)
+            if count is None:
+                with pytest.raises(RuntimeError):
+                    model.history(parent, child)
+                continue
+            cost, stages = model.history(parent, child)
+            assert cost == score
+            assert [s['type'] for s in stages] == ['loss', 'gain'] + ['wgd', 'loss', 'gain'] * count
+            current = parent
+            for stage in stages:
+                assert stage['before'] == current
+                current = stage['after']
+            assert current == child
+            assert model.history(parent, child, branch_score=(score, count)) == (cost, stages)
+
+
+def test_history_rejects_inconsistent_branch_scores():
+    with Model() as model:
+        for bad in [(0, 0), (3, 1), (float('nan'), 1)]:
+            with pytest.raises(RuntimeError):
+                model.history('1X1', '2X2', branch_score=bad)
+        with pytest.raises(RuntimeError, match='No finite directed history'):
+            model.history('0', '1', branch_score=model.branch_score('0', '1'))
+    with Model(ModelConfig(no_wgd=True)) as model:
+        with pytest.raises(RuntimeError, match='WGD count'):
+            model.history('1X1', '2X2', branch_score=(1, 1))
+
+
+def test_events_replay_and_count_equals_branch_length():
+    pairs = [('13', '47'), ('213', '000'), ('101', '202'), ('2X2X2X2', '8X8X8X8'), ('0X11', '0X11')]
+    pairs += [(''.join(random.Random(i).choice('12345678') for _ in range(3)),
+               ''.join(random.Random(-i).choice('012345678') for _ in range(3))) for i in range(25)]
+    for config in (ModelConfig(), ModelConfig(no_wgd=True)):
+        with Model(config) as model:
+            scored = [(p, c, *model.branch_score(p, c)) for p, c in pairs]
+        for parent, child, score, count in scored:
+            if count is None:
+                continue
+            frame = branch_frame(parent, child)
+            tree = Phylo.read(io.StringIO(f"(diploid:0,sample:{score});"), 'newick')
+            _, events = medicc.event_reconstruction.calculate_all_cn_events(
+                tree, frame, ['cn'], model_config=config)
+            assert len(events) == score, (parent, child)
+            assert (events['type'] == 'wgd').sum() == count, (parent, child)
+            result = replay(frame, events[events.index.get_level_values('sample_id') == 'sample'],
+                            'diploid', 'sample')
+            assert list(result) == list(frame.loc['sample', 'cn'].astype(int)), (parent, child)
+
+
+def test_events_of_a_fixed_tree():
+    frame = medicc.io.read_and_parse_input_data(DATA / 'meso5.tsv')
+    tree = medicc.io.import_tree(DATA / 'meso5.new')
+    _, _, _, tree, output_df, events = medicc.main(frame, medicc.io.read_fst(), input_tree=tree,
+                                                   reconstruct_events=True)
+    assert len(events) == tree.total_branch_length() == 67
+    branches = events.index.get_level_values('sample_id')
+    for (_, child), count in tree.branch_wgd_counts.items():
+        assert ((branches == child) & (events['type'] == 'wgd')).sum() == count
+    for clade in tree.find_clades():
+        if clade.name not in (None, 'diploid'):
+            assert (branches == clade.name).sum() == clade.branch_length
+    assert {'is_gain', 'is_loss', 'is_wgd', 'is_normal', 'is_clonal'} <= set(output_df.columns)
+
+
+def test_events_need_the_built_in_model():
+    frame = branch_frame('1', '2')
+    fst = medicc.io.read_fst(user_fst=ROOT / 'medicc' / 'objects' / 'wgd_asymm.fst')
+    with pytest.raises(medicc.core.MEDICCError, match='custom FST'):
+        medicc.main(frame, fst, allele_columns=['cn'], reconstruct_events=True)
+
+
+def test_overlap_events_keeps_every_wgd():
+    pytest.importorskip('pyranges')
+    frame = branch_frame('2X2', '8X8')
+    tree = Phylo.read(io.StringIO('(diploid:0,sample:2);'), 'newick')
+    _, events = medicc.event_reconstruction.calculate_all_cn_events(tree, frame, ['cn'])
+    overlaps = medicc.event_reconstruction.overlap_events(events_df=events, alleles=['cn'],
+                                                          regions_bed='none')
+    assert (overlaps['name'] == 'WGD').sum() == 2
+
+
+# --- scheduler, ancestors and the pipeline --------------------------------------------------
+
+def test_scheduler_is_independent_of_cores():
+    samples = {'b': '22X1', 'a': '11X1', 'c': '21X3'}
+    one = pairwise_distances(samples, ModelConfig(), n_cores=1)
+    two = pairwise_distances(samples, ModelConfig(), n_cores=2)
+    pd.testing.assert_frame_equal(one, two)
+    assert list(one.index) == ['b', 'a', 'c'] and one.loc['b', 'a'] == 1
+    children = {'r': ['a', 'b']}
+    leaves = {'a': '11X1', 'b': '22X1'}
+    results = [reconstruct(children, leaves, 'r', '11X1', ModelConfig(), n_cores=n) for n in (1, 2)]
+    assert results[0] == results[1] == {'a': '11X1', 'b': '22X1', 'r': '11X1'}
+
+
+def test_read_fst_selects_the_model():
+    assert medicc.io.read_fst() == ModelConfig()
+    assert medicc.io.read_fst(no_wgd=True, total_copy_numbers=True) == ModelConfig(True, True)
+    assert isinstance(medicc.io.read_fst(user_fst=ROOT / 'medicc' / 'objects' / 'wgd_asymm.fst'), fstlib.Fst)
+
+
+def test_main_on_a_fixed_tree_is_independent_of_cores():
+    frame = medicc.io.read_and_parse_input_data(DATA / 'meso5.tsv')
+    results = []
+    for n_cores in (1, 2):
+        tree = medicc.io.import_tree(DATA / 'meso5.new')
+        _, _, _, final_tree, output_df, _ = medicc.main(frame, medicc.io.read_fst(), input_tree=tree,
+                                                        n_cores=n_cores)
+        assert final_tree.total_branch_length() == 67
+        results.append((output_df, {c.name: c.branch_length for c in final_tree.find_clades()}))
+    pd.testing.assert_frame_equal(results[0][0], results[1][0])
+    assert results[0][1] == results[1][1]
+
+
+def test_bootstrap_needs_five_runs_and_uses_the_given_model():
+    frame = medicc.io.read_and_parse_input_data(DATA / 'meso5.tsv')
+    with pytest.raises(medicc.core.MEDICCError, match='at least 5'):
+        medicc.bootstrap.run_bootstrap(frame, N_bootstrap=4, show_progress=False)
+    tree = medicc.io.import_tree(DATA / 'meso5.new')
+    trees, support = medicc.bootstrap.run_bootstrap(
+        frame, original_tree=tree, N_bootstrap=5, show_progress=False, n_cores=2,
+        fst=ModelConfig(no_wgd=True), tree_method='nj', seed=1)
+    assert trees['count'].sum() == 5 and support is not None
+
+
+# --- command line and plots -----------------------------------------------------------------
 
 def test_cli_default_branch_wgds(tmp_path):
     frame = branch_frame('2X2X2X2', '8X8X8X8').rename(index={'diploid': 'matched_normal'})
@@ -118,6 +536,14 @@ def test_cli_default_branch_wgds(tmp_path):
             assert pd.read_csv(events_file, sep='\t')['type'].eq('wgd').sum() == expected
         summary = pd.read_csv(out / 'case_summary.tsv', sep='\t', header=None, index_col=0)[1]
         assert summary['wgd_status'] == ('WGD on branch sample (2 WGDs)' if expected else 'no WGD')
+
+
+def test_cli_rejects_events_with_a_custom_fst(tmp_path):
+    source = tmp_path / 'case.tsv'
+    branch_frame('1', '2').to_csv(source, sep='\t')
+    run = run_medicc2(source, tmp_path / 'out', '-a', 'cn', '--total-copy-numbers', '--events',
+                      '--fst', ROOT / 'medicc' / 'objects' / 'wgd_asymm.fst')
+    assert run.returncode != 0 and '--events cannot be combined with --fst' in run.stderr
 
 
 def test_plot_tree_marks_branch_wgds():
