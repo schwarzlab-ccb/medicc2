@@ -422,6 +422,11 @@ all_ipynb_notebooks = [x for x in os.listdir('notebooks') if '.ipynb' in x]
 @pytest.mark.parametrize("notebook", all_ipynb_notebooks)
 def test_all_ipynb_notebooks(notebook):
     "Testing if all notebooks (with ending .ipynb) work"
+    root = pathlib.Path(__file__).parent.parent.absolute()
+    # notebooks that analyse external data sets, which are not part of the repository
+    external_data = {'pcawg.ipynb': root.parent / 'data' / 'PCAWG'}
+    if notebook in external_data and not external_data[notebook].exists():
+        pytest.skip(f"{notebook} needs the external data set in {external_data[notebook]}")
 
     process = subprocess.Popen([f'ipython -c "%run {notebook}"'],
                                stdout=subprocess.PIPE,
