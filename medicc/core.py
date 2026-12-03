@@ -34,14 +34,12 @@ def main(input_df,
 
     asymm_fst is the model from medicc.io.read_fst: the fstengine (medicc.fstengine.ModelConfig)
     or a custom fstlib FST. The fstengine requires prune_weight 0, and no_wgd=True restricts it
-    to gains and losses. Event reconstruction (reconstruct_events=True) is not available yet:
-    for the fstengine it comes with its event histories, a custom FST has no event labels.
+    to gains and losses. Event reconstruction (reconstruct_events=True) uses the built-in
+    model's event histories. A custom FST has no event labels.
     Raises MEDICCError for unsupported options.
     """
     use_fstengine = isinstance(asymm_fst, fstengine.ModelConfig)
-    if reconstruct_events:
-        if use_fstengine:
-            raise MEDICCError("Event reconstruction is not available for the built-in model yet.")
+    if reconstruct_events and not use_fstengine:
         raise MEDICCError("Event reconstruction is not available for a custom FST "
                           "(an arbitrary FST has no event labels).")
     sample_labels = input_df.index.get_level_values('sample_id').unique()
@@ -134,20 +132,10 @@ def main(input_df,
     final_tree.root_with_outgroup(normal_name)
 
     if ancestral_reconstruction and reconstruct_events:
-        logger.info("Reconstructing events.")
+        logger.info("Reconstructing minimum-cost event histories.")
         output_df, events_df = event_reconstruction.calculate_all_cn_events(
-            final_tree, output_df, allele_columns, normal_name,
-            wgd_x2=wgd_x2, no_wgd=no_wgd, total_cn=total_cn)
-        if len(events_df) != final_tree.total_branch_length():
-            faulty_nodes = []
-            for node in final_tree.find_clades():
-                if node.name is not None and node.name != normal_name and node.branch_length != 0 and node.branch_length != len(events_df.loc[node.name]):
-                    faulty_nodes.append(node.name)
-            logger.warning("Event recreation was faulty. Events in '_cn_events_df.tsv' will be "
-                        f"incorrect for the following nodes: {faulty_nodes}. "
-                        f"total_branch_length: {final_tree.total_branch_length()}, "
-                        f"nr of inferred events: {len(events_df)}")
-
+            final_tree, output_df, allele_columns, normal_name, asymm_fst,
+            branch_wgd_counts=final_tree.branch_wgd_counts)
     else:
         events_df = None
 

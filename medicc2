@@ -145,8 +145,6 @@ if args.prune_weight < 0:
     parser.error("--prune-weight must not be negative.")
 if args.prune_weight > 0 and args.fst is None:
     parser.error("--prune-weight > 0 is not supported by the built-in model yet (work in progress).")
-if args.events and args.fst is None:
-    parser.error("--events is not available for the built-in model yet.")
 if args.fst is not None and args.events:
     parser.error("--events cannot be combined with --fst: an arbitrary FST has no event labels.")
 

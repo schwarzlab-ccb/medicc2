@@ -138,8 +138,8 @@ def test_medicc_with_testing_example():
         np.array(expected_files)[~np.array(all_files_exist)])
     assert nr_events == tree_size, f"Number of events is {nr_events}, but tree size is {tree_size}"
 
-    assert output_df['is_gain'].sum() == 187, f"Number of gains in _final_cn_profiles.tsv is not 187 but {output_df['is_gain'].sum()}"
-    assert output_df['is_loss'].sum() == 170, f"Number of losses in _final_cn_profiles.tsv is not 170 but {output_df['is_loss'].sum()}"
+    assert output_df['is_gain'].sum() == 174, f"Number of gains in _final_cn_profiles.tsv is not 174 but {output_df['is_gain'].sum()}"
+    assert output_df['is_loss'].sum() == 216, f"Number of losses in _final_cn_profiles.tsv is not 216 but {output_df['is_loss'].sum()}"
 
 
 def test_medicc_with_testing_example_total_copy_numbers():
