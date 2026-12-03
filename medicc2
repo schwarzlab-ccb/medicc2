@@ -294,6 +294,11 @@ medicc.io.write_tree_files(tree=final_tree, normal_name=normal_name, out_name=os
     output_dir, output_prefix + "_final_tree"), plot_tree=(not args.no_plot_tree))
 medicc.io.write_branch_lengths(tree=final_tree, normal_name=normal_name, out_name=os.path.join(
     output_dir, output_prefix + "_branch_lengths.tsv"))
+if final_tree.branch_wgd_counts is not None:
+    wgd_rows = [(parent, child, count)
+                for (parent, child), count in final_tree.branch_wgd_counts.items()]
+    pd.DataFrame(wgd_rows, columns=['parent', 'child', 'wgd_count']).to_csv(
+        os.path.join(output_dir, output_prefix + "_branch_wgds.tsv"), sep='\t', index=False)
 
 # Write ouput table
 if not args.topology_only:

@@ -94,7 +94,8 @@ MEDICC creates the following output files:
 * `_final_cn_profiles.tsv`: Copy-number profiles of the input as well as the newly internal nodes. Also includes additional information such as whether a gain or loss has happened.
 * `_cn_profiles.pdf`: Combined plot of the phylogenetic tree as well as the copy-number profiles of all samples (including the internal nodes)
 * `_branch_lengths.tsv`: List of all branches and their corresponding lenghts of the final tree
-* `_summary.tsv`: Contains summary information about the created tree. If the `--events` flag was set, this includes the WGD status.
+* `_branch_wgds.tsv` lists `parent`, `child`, and `wgd_count` for every reconstructed branch of the built-in model, including zero counts and the edge from the normal to the tumour ancestor. Tied minimum-cost histories use the fewest WGDs. Python exposes the same counts as `final_tree.branch_wgd_counts[(parent, child)]`.
+* `_summary.tsv`: Contains summary information about the created tree, including the WGD status by default for the built-in model with ancestral reconstruction.
 
 *optional (see "Event Reconstruction" below)*
 
@@ -150,7 +151,7 @@ Users can specify regions of interest of their own in BED format by providing th
 
 
 ## Single sample WGD detection
-If you are interested in the WGD status of individual samples in your data, have a look at the notebook `notebooks/WGD_detection.ipynb`. The notebooks also includes code to detect the presence of multple WGDs in your samples. By replacing the input data with your data you can easily calculate the WGD status of any copy-number input.
+If you are interested in the WGD status of individual samples, run MEDICC2 on the sample together with its normal. The default `_branch_wgds.tsv` gives the number of WGDs on the branch. Add `--events` for the full ordered event history. For more, have a look at the notebook `notebooks/WGD_detection.ipynb`. The notebooks also includes code to detect the presence of multple WGDs in your samples. By replacing the input data with your data you can easily calculate the WGD status of any copy-number input.
 
 
 # Issues

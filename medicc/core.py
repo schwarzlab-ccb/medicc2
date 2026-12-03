@@ -702,15 +702,20 @@ def summarize_patient(tree, pdm, sample_labels, normal_name='diploid', events_df
     # p_star = stats.star_topology_test(pdm)
     # p_clock = stats.molecular_clock_test(pdm,
     #                                      np.flatnonzero(np.array(sample_labels) == normal_name)[0])
-    if events_df is None:
-        wgd_status = "unknown (run with --events flag to detect WGDs)"
+    counts = getattr(tree, 'branch_wgd_counts', None)
+    if counts is not None:
+        wgd_branches = [child if count == 1 else f"{child} ({count} WGDs)"
+                        for (_, child), count in counts.items() if count]
+    elif events_df is not None:
+        wgd_branches = list(events_df.loc[events_df['type'] == 'wgd'].index.get_level_values('sample_id'))
     else:
-        if "wgd" in events_df['type'].values:
-            wgd_status = "WGD on branch " + \
-                "and ".join(events_df.loc[events_df['type'] ==
-                                          'wgd'].index.get_level_values('sample_id'))
-        else:
-            wgd_status = "no WGD"
+        wgd_branches = None
+    if wgd_branches is None:
+        wgd_status = "unknown"
+    elif wgd_branches:
+        wgd_status = "WGD on branch " + " and ".join(wgd_branches)
+    else:
+        wgd_status = "no WGD"
 
     result = pd.Series({
         'nsamples': nsamples,
