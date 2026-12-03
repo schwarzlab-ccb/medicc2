@@ -4,5 +4,5 @@ requires = ["cython >= 3.0", "setuptools", "wheel"]
 [tool.pytest.ini_options]
 # Match master and the OpenFST reference: package tests live beside medicc.
 testpaths = ["medicc"]
-# tests/migration/ holds plain scripts (run with python -B), not pytest tests.
+# Local migration scripts (tests/migration/, not in the repository) are not pytest tests.
 norecursedirs = ["migration", ".*", "build", "dist", "*.egg", "*.egg-info", "submodule-fstlib", "fstlib", "examples", "notebooks"]
