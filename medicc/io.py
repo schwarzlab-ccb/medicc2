@@ -279,7 +279,8 @@ def add_normal_sample(df, normal_name, allele_columns=['cn_a','cn_b'], total_cop
     return tmp
 
 
-def write_tree_files(tree, out_name: str, plot_tree=True, draw_ascii=False, normal_name='diploid'):
+def write_tree_files(tree, out_name: str, plot_tree=True, draw_ascii=False, normal_name='diploid',
+                     show_wgds=True):
     """Writes a Newick, PhyloXML, Ascii graphic and PNG grahic file of the tree. """
     Bio.Phylo.write(tree, out_name + ".new", "newick")
     Bio.Phylo.write(tree, out_name + ".xml", "phyloxml")
@@ -293,7 +294,8 @@ def write_tree_files(tree, out_name: str, plot_tree=True, draw_ascii=False, norm
                        output_name=out_name,
                        normal_name=normal_name,
                        label_func=lambda x: x if 'internal' not in x else '',
-                       show_branch_lengths=True)
+                       show_branch_lengths=True,
+                       show_wgds=show_wgds)
 
 
 def write_branch_lengths(tree, out_name: str, normal_name='diploid'):

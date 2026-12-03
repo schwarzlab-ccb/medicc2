@@ -109,6 +109,12 @@ parser.add_argument('--plot',
                     help="""Type of copy-number plot to save. 'bars' is recommended for <50 samples, 
                          heatmap for more samples, 'auto' will decide based on the number of samples, 
                          'both' will plot both and 'none' will plot neither. (default: auto).""")
+parser.add_argument("--plot-wgd", type=str.lower, dest='plot_wgd', default='true',
+                    choices=['true', 'false'],
+                    help='''Mark the number of WGDs on each branch in the tree plots ('true', default) or
+                    draw the trees as before ('false'). This option only changes the plots: WGDs are
+                    inferred, counted (_branch_wgds.tsv, _summary.tsv) and, with --events, reported
+                    in the same way with either value.''', required=False)
 parser.add_argument("--no-plot-tree", action='store_true', default=False, dest='no_plot_tree',
                     help='Disable plotting of tree (default: False).', required=False)
 parser.add_argument("--total-copy-numbers",
@@ -173,6 +179,8 @@ if args.nni_max_iter is not None and not args.nni_mode:
     parser.error("--nni-max-iter requires --nni-mode.")
 if args.nni_max_iter is not None and args.nni_max_iter < 1:
     parser.error("--nni-max-iter must be at least 1.")
+
+plot_wgd = args.plot_wgd == 'true'
 
 if args.verbose:
     logging.getLogger('medicc').setLevel(logging.INFO)
@@ -291,7 +299,8 @@ logger.info("Writing trees.")
 # medicc.io.write_tree_files(tree=nj_tree, out_name=os.path.join(
 #     output_dir, output_prefix + "_nj_tree"))
 medicc.io.write_tree_files(tree=final_tree, normal_name=normal_name, out_name=os.path.join(
-    output_dir, output_prefix + "_final_tree"), plot_tree=(not args.no_plot_tree))
+    output_dir, output_prefix + "_final_tree"), plot_tree=(not args.no_plot_tree),
+    show_wgds=plot_wgd)
 medicc.io.write_branch_lengths(tree=final_tree, normal_name=normal_name, out_name=os.path.join(
     output_dir, output_prefix + "_branch_lengths.tsv"))
 if final_tree.branch_wgd_counts is not None:
@@ -363,7 +372,8 @@ if 'bars' in plotting:
         normal_name=normal_name,
         allele_columns=allele_columns,
         show_branch_support=support_tree is not None,
-        label_func=None)
+        label_func=None,
+        show_wgds=plot_wgd)
     p.savefig(os.path.join(output_dir, output_prefix + '_cn_profiles.pdf'), bbox_inches='tight')
 
 if 'heatmap' in plotting:
@@ -372,7 +382,8 @@ if 'heatmap' in plotting:
         output_df, 
         final_tree=support_tree if support_tree is not None else final_tree,
         alleles=allele_columns, normal_name=normal_name,
-        total_copy_numbers=args.total_copy_numbers)
+        total_copy_numbers=args.total_copy_numbers,
+        show_wgds=plot_wgd)
     p.savefig(os.path.join(output_dir, output_prefix + '_cn_profiles_heatmap.pdf'), bbox_inches='tight')
 
 if 'none' in plotting:

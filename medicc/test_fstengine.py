@@ -118,3 +118,38 @@ def test_cli_default_branch_wgds(tmp_path):
             assert pd.read_csv(events_file, sep='\t')['type'].eq('wgd').sum() == expected
         summary = pd.read_csv(out / 'case_summary.tsv', sep='\t', header=None, index_col=0)[1]
         assert summary['wgd_status'] == ('WGD on branch sample (2 WGDs)' if expected else 'no WGD')
+
+
+def test_plot_tree_marks_branch_wgds():
+    import matplotlib
+    matplotlib.use('Agg')
+    tree = Phylo.read(io.StringIO('(diploid:0,(anchor:0,(leaf2:0,leaf8:2)internal_2:1)internal_1:0);'),
+                      'newick')
+    tree.branch_wgd_counts = {('diploid', 'internal_1'): 0, ('internal_1', 'anchor'): 0,
+                              ('internal_1', 'internal_2'): 1, ('internal_2', 'leaf2'): 0,
+                              ('internal_2', 'leaf8'): 2}
+
+    def badges(**kwargs):
+        fig = medicc.plot.plot_tree(tree, **kwargs)
+        return sorted(t.get_text() for t in fig.axes[0].texts if 'WGD' in t.get_text())
+
+    assert badges() == ['2×WGD', 'WGD']
+    assert badges(show_wgds=False) == []
+    assert badges(wgd_counts={('internal_1', 'anchor'): 1}) == ['WGD']
+
+
+def test_cli_plot_wgd_only_changes_plots(tmp_path):
+    frame = branch_frame('2X2X2X2', '8X8X8X8').rename(index={'diploid': 'matched_normal'})
+    source = tmp_path / 'case.tsv'
+    frame.to_csv(source, sep='\t')
+    outputs = {}
+    for value in ('true', 'false'):
+        out = tmp_path / value
+        run = run_medicc2(source, out, '-a', 'cn', '--total-copy-numbers', '--normal-name',
+                          'matched_normal', '--plot', 'none', '--events', '--plot-wgd', value)
+        assert run.returncode == 0, run.stderr
+        outputs[value] = {f.name: f.read_bytes() for f in out.iterdir() if f.suffix != '.png'}
+        assert (out / 'case_final_tree.png').exists()
+    assert outputs['true'] == outputs['false']
+    run = run_medicc2(source, tmp_path / 'bad', '-a', 'cn', '--total-copy-numbers', '--plot-wgd', 'maybe')
+    assert run.returncode != 0 and '--plot-wgd' in run.stderr

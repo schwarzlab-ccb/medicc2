@@ -55,6 +55,7 @@ Logging settings can be changed using the `medicc/logging_conf.yaml` file with t
 * `--prefix`, '-p': Output prefix to be used. None uses input filename. Default: None
 * `--no-wgd`: Disable whole-genome doubling events. Default: False
 * `--plot`: Type of copy-number plot to save. 'bars' is recommended for <50 samples, heatmap for more samples, 'auto' will decide based on the number of samples, 'both' will plot both and 'none' will plot neither. (default: auto).
+* `--plot-wgd`: `true` marks the number of WGDs on each branch in the tree plots (a green "WGD" or "2×WGD" badge to the right of the child node); `false` draws the trees as before. This only changes the plots: WGDs are inferred and reported (`_branch_wgds.tsv`, `_summary.tsv`, `--events`) in the same way either way. Default: true
 * `--no-plot-tree`: Disable plotting of tree figures. Default: False
 * `--total-copy-numbers`: Run for total copy number data instead of allele-specific data. Default: False
 * `-j`, `--n-cores`: Number of cores to run on. Default: None

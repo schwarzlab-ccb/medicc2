@@ -67,7 +67,8 @@ def plot_cn_profiles(
         show_branch_lengths=True,
         detailed_xticks=False,
         clonal_transparant=False,
-        label_func=None):
+        label_func=None,
+        show_wgds=True):
     
     df = input_df.copy()
     df[allele_columns] = df[allele_columns].astype(int)
@@ -224,7 +225,8 @@ def plot_cn_profiles(
                   show_branch_support=show_branch_support,
                   show_events=show_events_in_tree,
                   show_branch_lengths=show_branch_lengths,
-                  hide_internal_nodes=hide_internal_nodes)
+                  hide_internal_nodes=hide_internal_nodes,
+                  show_wgds=show_wgds)
     
     # Adjust the margin between the tree and cn tracks. Default is 0
     fig.get_layout_engine().set(w_pad=0, h_pad=0, hspace=0.0, wspace=horizontal_margin_adjustment)
@@ -502,6 +504,8 @@ def plot_tree(input_tree,
               hide_internal_nodes=False,
               marker_size=None,
               line_width=None,
+              show_wgds=True,
+              wgd_counts=None,
               **kwargs):
     """Plot the given tree using matplotlib (or pylab).
     The graphic is a rooted tree, drawn with roughly the same algorithm as
@@ -549,6 +553,12 @@ def plot_tree(input_tree,
             A function or a dictionary specifying the color of the tip label.
             If the tip label can't be found in the dict or label_colors is
             None, the label will be shown in black.
+        show_wgds : bool
+            Whether to mark each branch with WGDs by a badge ("WGD", "2×WGD") to the right
+            of its child node. This only changes the drawing, not the inferred WGDs.
+        wgd_counts : dict
+            WGD count per branch, keyed by (parent, child) names. By default the
+            ``branch_wgd_counts`` of the tree (set by medicc.main for the built-in model).
     """
 
     try:
@@ -604,6 +614,12 @@ def plot_tree(input_tree,
         
         def get_label_color(label):
             return clade_colors.get(label, "black")
+
+    # WGD count of the branch leading to each clade (only branches with at least one WGD)
+    if wgd_counts is None:
+        wgd_counts = getattr(input_tree, 'branch_wgd_counts', None)
+    branch_wgds = {child: count for (_, child), count in (wgd_counts or {}).items()
+                   if count} if show_wgds else {}
 
     if marker_size is None:
         marker_size = TREE_MARKER_SIZE
@@ -731,14 +747,35 @@ def plot_tree(input_tree,
         label = label_func(str(clade.name))
         ax_scale = ax.get_xlim()[1] - ax.get_xlim()[0]
 
+        label_text = None
         if label not in (None, clade.__class__.__name__) and \
                 not (hide_internal_nodes and not clade.is_terminal()):
-            ax.text(
+            label_text = ax.text(
                 x_here + min(0.02*ax_scale, 1),
                 y_here,
                 f" {label}",
                 verticalalignment="center",
                 color=get_label_color(label),
+            )
+        # Mark the WGDs of the branch to the right of its child node (after the node label)
+        wgds = branch_wgds.get(clade.name, 0)
+        if wgds:
+            if label_text is not None and label.strip():  # after the label text
+                anchor = dict(xy=(1, 0.5), xycoords=label_text, xytext=(3, 0))
+            else:  # after the node marker
+                anchor = dict(xy=(x_here, y_here), xycoords="data", xytext=(7, 0))
+            ax.annotate(
+                "WGD" if wgds == 1 else f"{wgds}\u00d7WGD",
+                **anchor,
+                textcoords="offset points",
+                fontsize="x-small",
+                fontweight="bold",
+                color="white",
+                horizontalalignment="left",
+                verticalalignment="center",
+                zorder=4,
+                annotation_clip=False,
+                bbox=dict(boxstyle="round,pad=0.2", facecolor=COL_WGD, edgecolor="none"),
             )
         # Add label above the branch
         conf_label = format_branch_label(clade)
@@ -840,7 +877,7 @@ def plot_cn_heatmap(input_df, final_tree=None, y_posns=None, cmax=None, total_co
                     alleles=['cn_a', 'cn_b'], tree_width_ratio=1, cbar_width_ratio=0.05, figsize=(20, 10),
                     tree_line_width=0.5, tree_marker_size=0, show_internal_nodes=False, show_branch_support=False, title='',
                     tree_label_colors=None, tree_label_func=None, cmap='coolwarm', normal_name='diploid',
-                    ignore_segment_lengths=False):
+                    ignore_segment_lengths=False, show_wgds=True):
 
     input_df = input_df[alleles].copy()
     # if len(np.intersect1d(cur_sample_labels, input_df.index.get_level_values('sample_id').unique())) != len(cur_sample_labels):
@@ -884,7 +921,7 @@ def plot_cn_heatmap(input_df, final_tree=None, y_posns=None, cmax=None, total_co
                       hide_internal_nodes=(not show_internal_nodes), show_branch_lengths=False, 
                       show_events=False, show_branch_support=show_branch_support,
                       line_width=tree_line_width, marker_size=tree_marker_size,
-                      title=title, label_colors=tree_label_colors)
+                      title=title, label_colors=tree_label_colors, show_wgds=show_wgds)
         tree_ax.set_axis_off()
         tree_ax.set_axis_off()
     cax = axs[-1]
