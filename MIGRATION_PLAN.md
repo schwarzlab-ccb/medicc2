@@ -475,7 +475,7 @@ int main() {
 * **Read in REF:** `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/search.hpp`
 * **Create in NEW:** `medicc/fstengine/src/search.hpp`
 * **Test:** create `tests/migration/test_07_search.cpp`
-* **Reference:** `../medicc-full-fst-lloh-wgd2-capped-x2/reference/step07_1_search.hpp` — REF's `search.hpp` without A* (Heuristic, ComposeBudget, `original_ids`).
+* **Reference:** `../medicc-full-fst-lloh-wgd2-capped-x2/reference/step07_1_search.hpp` — REF's `search.hpp` without A* (Heuristic, ComposeBudget).
 
 **Problem.** You need the best cost through a lazy graph. For ancestors you need **every** best path, not one.
 And you want to stop early when a search cannot beat a known cost (`cap`).
@@ -1068,9 +1068,9 @@ int main() {
 * **Test:** `test_11` + bench; create `tests/migration/test_27_astar.cpp`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`):
   * `step27_1_types.hpp`
-  * `step27_2_astar.hpp` — REF minus `tracked_compose` (Phase 6).
+  * `step27_2_astar.hpp` — final (= REF).
   * `step27_3_pair_filter.hpp` — REF with the default matcher / filter (Step 30 changes two lines).
-  * `step27_4_search.hpp` — your Step 7 file + A*; REF minus `original_ids`.
+  * `step27_4_search.hpp` — your Step 7 file + A*; final (= REF).
   * `step27_5_messages.hpp` — final (= REF).
   * `step27_6_scoring.hpp`
   * `step27_7_fstengine.cpp` — + `a_even`.
@@ -1294,8 +1294,7 @@ With events disabled, the fixed tree gives zero on `diploid → internal_1`, one
 **Files** (paths from NEW's root)
 
 * **Read in REF:**
-  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/astar.hpp`
-  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/search.hpp`
+  * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/search.hpp` (`BoundQueue`; unchanged)
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/bounds.hpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/scoring.hpp`
   * `../medicc-full-fst-lloh-wgd2-capped-x2/medicc/native/src/history.hpp`
@@ -1304,26 +1303,22 @@ With events disabled, the fixed tree gives zero on `diploid → internal_1`, one
 * **Create in NEW:** `medicc/fstengine/src/history.hpp`
 * **Edit in NEW:**
   * `medicc/fstengine/src/types.hpp` (`Model` gets `loss`, `gain`, `doubling`)
-  * `medicc/fstengine/src/astar.hpp` (track composition state tuples)
-  * `medicc/fstengine/src/search.hpp` (retain original state IDs for tracing)
   * `medicc/fstengine/src/fstengine.cpp` (expose both history entry points)
 * **Test:** create `tests/migration/test_33_history.cpp`
 * **Reference** (in `../medicc-full-fst-lloh-wgd2-capped-x2/reference/`)
   * `step33_1_types.hpp`
-  * `step33_2_astar.hpp`
-  * `step33_3_search.hpp`
-  * `step33_4_history.hpp`
-  * `step33_5_fstengine.cpp`
-  * `step33_6_test_history.cpp`
+  * `step33_2_history.hpp`
+  * `step33_3_fstengine.cpp`
+  * `step33_4_test_history.cpp`
 * **Order**
   1. `types.hpp` adds `loss`, `gain` and `doubling` to `Model`.
-  2. `astar.hpp` adds `tracked_compose` so each composition exposes its state tuples.
-  3. `search.hpp` records the mapping from retained states to original composition states when requested. The history walker uses backward distances to pick arcs that can still reach a final state.
-  4. In `history.hpp`, use the score and count from Step 32 to trace the edge. Subtract the genome-wide WGD charge once, then subtract each block's trace cost and check the remainder is zero. Standalone history calls score the profiles first and use the same tracer.
+  2. In `history.hpp`, record each bin's history in the output labels. `history_symbols()` starts a `SymbolTable` with `<eps>` and the ten one-character labels used by `linear(y)`. `PrependInput` is an `ArcMapFst` mapper. It looks up the arc's output string, puts the arc's input symbol in front, and stores the result as a new symbol id in the output label. Input labels stay unchanged, so the composition above still matches as before. `compose_history(left, right, symbols)` = `compose(left, annotated right)`.
+  3. `chromosome_history_path` composes the stages onto `linear(y)` from the back with `compose_history`, then pins `x` with a plain `compose`. It runs one `fst::ShortestPath` with a `BoundQueue` capped at the remaining cost, and returns the cost and the one-path FST with the symbol table attached. `append_chromosome` reads each arc's output string: character `i` is the bin's CN after stage `i`, and the last character repeats `y`. It checks the endpoints against `x` and `y`.
+  4. `history_from_score` uses the score and count from Step 32. The stages are `loss, gain` followed by `doubling, loss, gain` once per WGD, so `A` is never split afterwards. Subtract the genome-wide WGD charge once, then subtract each chromosome's path cost and check the remainder is zero. Standalone history calls score the profiles first and use the same tracer. `astar.hpp` and `search.hpp` stay unchanged.
   5. `fstengine.cpp` includes `history.hpp` after scoring and bounds. Load `L_LOH` and `G` from the existing parts file, build the one-state capped doubling FST in C++, and expose `fstengine_history` and `fstengine_history_from_score`.
-  6. `test_33_history.cpp` checks that splitting preserves empty chromosomes and that both C entry points return the same expected WGD history for a saved score and count. Run `./test_fstengine.sh 33`.
+  6. `test_33_history.cpp` checks that splitting preserves empty chromosomes and that both C entry points return the same expected WGD history for a saved score and count. It also checks one label directly: `chromosome_history_path("1", "3", {D, A})` costs 1, and its single arc reads `1 : "233"`. Run `./test_fstengine.sh 33`.
 
-**Idea.** Step 32 fixes how many genome doublings belong to the edge. Step 33 uses that count to choose the sequence of loss, gain and doubling passes. Each pass is a stage. `trace_stages` uses OpenFST composition state tuples to recover the copy-number profile after each pass. The output starts with the score, followed by one `type<TAB>before<TAB>after` line per stage. Keep empty chromosomes (`chromosome_words("1XX2X") == {"1","","2",""}`).
+**Idea.** Step 32 fixes how many genome doublings belong to the edge. Step 33 uses that count to choose the sequence of loss, gain and doubling passes. Each pass is a stage. Each composition copies its right side's input into the output label, so after the last one an output label spells a bin's CN after every pass. One bounded shortest path then gives the whole chromosome history. No composition state tuples, label DP or extra searches are needed, and the searched states are the same as without the labels. The output starts with the score, followed by one `type<TAB>before<TAB>after` line per stage. Keep empty chromosomes (`chromosome_words("1XX2X") == {"1","","2",""}`).
 
 ## Step 34: `medicc/fstengine/model.py` — `Model.history`
 
@@ -1594,7 +1589,7 @@ The comparisons through Step 31 use the scalar-scoring reference from that phase
 
 | Step | Reference | Code in REF | REF has more | Verdict |
 |---|---|---|---|---|
-| 7 | `step07_1_search.hpp` | 94% | 35 | part of REF (no A*) |
+| 7 | `step07_1_search.hpp` | 94% | 28 | part of REF (no A*) |
 | 8 | `step08_1_messages.hpp` | 49% | 99 | own version: simplest `join` / `resolve` |
 | 9 | `step09_1_scoring.hpp` | 60% | 105 | own version: simplest `score` |
 | 10 | `step10_1_fstengine.cpp` | 58% | 132 | own version: your `load_model`; REF adds histories, message inspection |
@@ -1624,9 +1619,9 @@ The comparisons through Step 31 use the scalar-scoring reference from that phase
 | 26 | `step26_2_messages.hpp` | 91% | 0 | `join` / `resolve` **same as REF**; `make_graph` still here |
 | 26 | `step26_3_scoring.hpp` | 96% | 43 | part of REF (no certify, no A*) |
 | 27 | `step27_1_types.hpp` | 90% | 2 | part of REF (no `score_key_bytes`) |
-| 27 | `step27_2_astar.hpp` | 96% | 12 | part of REF (no `tracked_compose`) |
+| 27 | `step27_2_astar.hpp` | 96% | 2 | **same as REF** (final) |
 | 27 | `step27_3_pair_filter.hpp` | 99% | 2 | REF except the 2 lines of Step 30 |
-| 27 | `step27_4_search.hpp` | 97% | 11 | part of REF (no `original_ids`) |
+| 27 | `step27_4_search.hpp` | 98% | 3 | **same as REF** (final) |
 | 27 | `step27_5_messages.hpp` | 100% | 0 | **same as REF** (final) |
 | 27 | `step27_6_scoring.hpp` | 96% | 37 | part of REF (no greedy / certify) |
 | 27 | `step27_7_fstengine.cpp` | 51% | 131 | own version (as Step 10) |
@@ -1645,10 +1640,8 @@ The comparisons through Step 31 use the scalar-scoring reference from that phase
 | 32 | `step32_4_model.py` | 93% | 30 | Python branch-score API |
 | 32 | `step32_5_core.py` | 91% | 125 | count WGDs on the resolved tree |
 | 33 | `step33_1_types.hpp` | 87% | 1 | add history primitives |
-| 33 | `step33_2_astar.hpp` | 97% | 2 | track composition tuples |
-| 33 | `step33_3_search.hpp` | 95% | 6 | preserve original state IDs |
-| 33 | `step33_4_history.hpp` | 100% | 0 | trace with the saved score and count |
-| 33 | `step33_5_fstengine.cpp` | 55% | 120 | expose both history entry points |
+| 33 | `step33_2_history.hpp` | 100% | 0 | record bin histories in output labels |
+| 33 | `step33_3_fstengine.cpp` | 55% | 120 | expose both history entry points |
 | 34 | `step34_1_model.py` | 94% | 10 | Python history API |
 | 35 | `step35_1_event_reconstruction.py` | 99% | 1 | turn stages into event rows |
 | 35 | `step35_2_core.py` | 94% | 123 | enable events and pass the saved counts |
