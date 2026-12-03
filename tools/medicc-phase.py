@@ -84,6 +84,6 @@ input_df = medicc.io.read_and_parse_input_data(
 logger.info("Phasing.")
 output_df = medicc.phase(input_df, fst, normal_name, args.fst_chr_separator)
 
-## Write ouput table
+## Write output table
 logger.info("Writing output table.")
 output_df.to_csv(output_file, sep='\t')

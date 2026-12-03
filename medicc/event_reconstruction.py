@@ -63,14 +63,14 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
                 if score != child.branch_length:
                     raise MEDICCEventReconstructionError(
                         f"Event history score {score} differs from the branch length "
-                        f"{child.branch_length} of {child.name}")
+                        f"{child.branch_length} of {child.name}.")
                 branch_events = []
                 for stage_nr, stage in enumerate(stages):
                     if stage['type'] == 'wgd':
                         doubled = ''.join(c if c == 'X' else str(min(8, 2 * int(c)))
                                           for c in stage['before'])
                         if doubled != stage['after']:
-                            raise MEDICCEventReconstructionError("Invalid WGD in fstengine history")
+                            raise MEDICCEventReconstructionError("Invalid WGD in fstengine history.")
                         branch_events.append([child.name, 'chr0', genome_start, genome_end,
                                               'both', 'wgd', 0, len(branch_events) + 1, stage_nr])
                         cur_df.loc[child.name, 'is_wgd'] = True
@@ -83,7 +83,7 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
                 if len(branch_events) != score:
                     raise MEDICCEventReconstructionError(
                         f"Number of events ({len(branch_events)}) differs from the branch length "
-                        f"({score}) of {child.name}")
+                        f"({score}) of {child.name}.")
                 events.extend(branch_events)
     events_df = pd.DataFrame(events, columns=EVENT_COLUMNS + ['event_order', 'stage'])
     events_df = events_df.set_index(['sample_id', 'chrom', 'start', 'end'])
@@ -119,7 +119,7 @@ def _fstengine_stage_events(cur_df, sample_id, allele, coords, before, after, ev
         rows.append([sample_id, coords[first][0], coords[first][1], coords[end - 1][2], allele,
                      event_type, int(current[first]), nr_previous + len(rows) + 1, stage_nr])
     if not np.array_equal(current, after):
-        raise MEDICCEventReconstructionError("Interval events do not replay the fstengine history")
+        raise MEDICCEventReconstructionError("Interval events do not replay the fstengine history.")
     return rows
 
 
@@ -129,7 +129,7 @@ def _unit_intervals(before, after, event_type):
     Bins that are zero after the stage can be bridged by an interval at no extra cost."""
     delta = before - after if event_type == 'loss' else after - before
     if (delta < 0).any():
-        raise MEDICCEventReconstructionError("History stage has the wrong direction")
+        raise MEDICCEventReconstructionError("History stage has the wrong direction.")
     bridge = after == 0
     for height in range(1, int(delta.max(initial=0)) + 1):
         required = delta >= height
@@ -170,7 +170,7 @@ def overlap_events(events_df=None, output_df=None, tree=None, overlap_threshold=
     try:
         import pyranges as pr
     except ImportError:
-        raise ImportError("You have to install pyranges to overlap events with regions of interest") from None       
+        raise ImportError("You have to install pyranges to overlap events with regions of interest.") from None
 
     if chromosome_bed == 'none':
         chromosome_bed = None
@@ -188,18 +188,18 @@ def overlap_events(events_df=None, output_df=None, tree=None, overlap_threshold=
 
     if events_df is None:
         if output_df is None or tree is None:
-            raise MEDICCEventReconstructionError("Either events_df or df and tree has to be specified")
+            raise MEDICCEventReconstructionError("Either events_df or df and tree has to be specified.")
         _, events_df = calculate_all_cn_events(tree, output_df, alleles=alleles, normal_name=normal_name)
     if replace_loh_with_loss:
         events_df.loc[events_df['type'] == 'loh', 'type'] = 'loss'
 
     # Read chromosome regions and other regions
     if chromosome_bed is None and regions_bed is None:
-        raise MEDICCEventReconstructionError("Either chromosome_bed or regions_bed has to be specified")
+        raise MEDICCEventReconstructionError("Either chromosome_bed or regions_bed has to be specified.")
 
     chr_arm_regions = None
     if chromosome_bed is not None:
-        logger.debug(f'Overlap with chromosomes bed file {chromosome_bed}')
+        logger.debug(f'Overlap with chromosomes bed file {chromosome_bed}.')
         chr_arm_regions = io.read_bed_file(chromosome_bed)
         whole_chromosome = chr_arm_regions.groupby('Chromosome').min()
         whole_chromosome['End'] = chr_arm_regions.groupby('Chromosome')['End'].max()
@@ -209,7 +209,7 @@ def overlap_events(events_df=None, output_df=None, tree=None, overlap_threshold=
 
     regions = None
     if regions_bed is not None:
-        logger.debug(f'Overlap with regions bed file {regions_bed}')
+        logger.debug(f'Overlap with regions bed file {regions_bed}.')
         regions = []
         if isinstance(regions_bed, list) or isinstance(regions_bed, tuple):
             for f in regions_bed:

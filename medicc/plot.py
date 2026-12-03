@@ -73,11 +73,11 @@ def plot_cn_profiles(
     df = input_df.copy()
     df[allele_columns] = df[allele_columns].astype(int)
     if len(allele_columns) > 2:
-        logger.warning("More than two allels were provided ({})\n"
-                    "Copy number tracks can only be plotted for 1 or 2 alleles".format(allele_columns))
+        logger.warning("More than two alleles were provided ({}). "
+                    "Copy number tracks can only be plotted for 1 or 2 alleles.".format(allele_columns))
     if len(np.setdiff1d(allele_columns, df.columns)):
-        logger.warning("Some provided allele_columns are not in the dataframe"
-                    "These are: {}".format(np.setdiff1d(allele_columns, df.columns)))
+        logger.warning("Some provided allele_columns are not in the dataframe. "
+                    "These are: {}.".format(np.setdiff1d(allele_columns, df.columns)))
 
     if np.setdiff1d(['is_clonal', 'is_normal', 'is_gain', 'is_loss', 'is_wgd'], df.columns).size > 0:
         if input_tree is None:
@@ -133,7 +133,7 @@ def plot_cn_profiles(
 
     if nsamp > 20:
         logger.warning('More than 20 samples were provided. Creating the copy number tracks will take '
-                    'a long time to process and might crash. Best to use plot_cn_heatmap instead')
+                    'a long time to process and might crash. Best to use plot_cn_heatmap instead.')
 
     df.reset_index(['start','end'], inplace=True)
 
@@ -572,7 +572,7 @@ def plot_tree(input_tree,
             ) from None
 
     if normal_name is not None and len(list(input_tree.find_clades(normal_name))) == 0:
-        raise MEDICCPlotError(f'Normal sample "{normal_name}" was not found in tree')
+        raise MEDICCPlotError(f'Normal sample "{normal_name}" was not found in tree.')
 
     import matplotlib.collections as mpcollections
     if ax is None:
@@ -664,7 +664,7 @@ def plot_tree(input_tree,
     else:
         if not callable(branch_labels):
             raise TypeError(
-                "branch_labels must be either a dict or a callable (function)"
+                "branch_labels must be either a dict or a callable (function)."
             )
         def format_branch_label(clade):
             return value_to_str(branch_labels(clade))
@@ -858,7 +858,7 @@ def plot_tree(input_tree,
             raise ValueError(
                 f'Keyword argument "{key}={value}" is not in the format '
                 'pyplot_option_name=(tuple), pyplot_option_name=(tuple, dict),'
-                ' or pyplot_option_name=(dict) '
+                ' or pyplot_option_name=(dict).'
             ) from None
         if isinstance(value, dict):
             getattr(plt, str(key))(**dict(value))
@@ -896,7 +896,7 @@ def plot_cn_heatmap(input_df, final_tree=None, y_posns=None, cmax=None, total_co
 
         cur_sample_labels = (input_df.index.get_level_values('sample_id').unique())
         if not show_internal_nodes:
-            logger.warning('No tree provided, so "show_internal_nodes=False" is ignored')
+            logger.warning('No tree provided, so "show_internal_nodes=False" is ignored.')
         if y_posns is None:
             y_posns = {s: i for i, s in enumerate(cur_sample_labels)}
 

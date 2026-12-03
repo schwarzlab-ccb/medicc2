@@ -121,7 +121,7 @@ def nni_search(tree, evaluate, max_iter=None, normal_name='diploid'):
             seen.add(key)
             score = evaluate(neighbour)
             evaluated += 1
-            logger.debug(f"NNI candidate {evaluated}: tree length {score}")
+            logger.debug(f"NNI candidate {evaluated}: tree length {score}.")
             if score < winner_score:
                 winner, winner_score = neighbour, score
         if winner is None:

@@ -47,7 +47,7 @@ static double greedy_pair(const PairGraph &graph) {
 // The score with the WGD choice FIXED: one chromosome piece, exactly k (left) and j (right) WGDs.
 // Returns the exact cost without the WGD charge, or infinity if it costs more than cap (not cached then).
 // score() minimizes this over all (k, j) and adds k + j. Only score() calls it; never used by join/resolve.
-//   directed = false: K(x, y), pair graph + A* (Step 27)    directed = true: T(x -> y), make_graph + Dijkstra
+//   directed = false: K(x, y), pair graph + A*    directed = true: T(x -> y), make_graph + Dijkstra
 static double fixed(Model &m, const std::string &x, const std::string &y, int k, int j, bool directed, double cap) {
     // K is symmetric: always search in the order the cache key uses.
     if (!directed && (x > y || (x == y && k > j)))

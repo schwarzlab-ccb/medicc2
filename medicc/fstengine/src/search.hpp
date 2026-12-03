@@ -103,7 +103,7 @@ static Search search(const Fst &graph, double cap, bool retain,
         return out;
 
     // Dijkstra settles each state once, but OpenFST re-enqueues a state whose
-    // distance improves after it was dequeued (possible with A*, Step 27).
+    // distance improves after it was dequeued (possible with A*).
     // Keep each settled state once.
     std::sort(queue.settled.begin(), queue.settled.end());
     queue.settled.erase(std::unique(queue.settled.begin(), queue.settled.end()),

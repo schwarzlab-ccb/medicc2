@@ -16,7 +16,7 @@ from medicc.fstengine.model import Model
 logger = logging.getLogger(__name__)
 
 class _WorkerModels:
-    """Create one Model per worker thread on first use; close all of them at the end"""
+    """Create one Model per worker thread on first use; close all of them at the end."""
 
     def __init__(self, config):
         self.config = config
@@ -95,9 +95,9 @@ def reconstruct(children, leaves, root, normal, config, n_cores = 1):
     parents = {child: node for node, cs in children.items() for child in cs}
     for node, cs in children.items():
         if len(cs) != 2 or node in leaves:
-            raise ValueError("Ancestor reconstruction requires a binary tree")
+            raise ValueError("Ancestor reconstruction requires a binary tree.")
     if (set(parents) | {root}) != (set(children) | set(leaves)) or root in parents:
-        raise ValueError("The tree does not match the samples")
+        raise ValueError("The tree does not match the samples.")
 
     models = _WorkerModels(config)
     messages = {}
@@ -124,7 +124,7 @@ def reconstruct(children, leaves, root, normal, config, n_cores = 1):
 
     try:
         with ThreadPoolExecutor(max_workers=n_cores or 1, thread_name_prefix='ancestor') as pool:
-            logger.info("Ancestor reconstruction: Up the tree")
+            logger.info("Ancestor reconstruction: Up the tree.")
             waiting = {node: sum(c in children for c in cs) for node, cs in children.items()}
             pending = {pool.submit(join, node) for node in children if waiting[node] == 0}
             while pending:
@@ -138,7 +138,7 @@ def reconstruct(children, leaves, root, normal, config, n_cores = 1):
                         if waiting[parent] == 0:
                             pending.add(pool.submit(join, parent))
 
-            logger.info("Ancestor reconstruction: Down the tree")
+            logger.info("Ancestor reconstruction: Down the tree.")
             pending = {pool.submit(resolve, root, normal)} if root in children else set()
             while pending:
                 finished, pending = wait(pending, return_when=FIRST_COMPLETED)

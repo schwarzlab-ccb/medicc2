@@ -37,7 +37,7 @@ def chr_wise_bootstrap_df(input_df):
     bootstrap_df.set_index(['sample_id', 'chrom', 'start', 'end'], inplace=True)
     bootstrap_df.sort_index(inplace=True)
 
-    logger.debug("Created chr-wise bootstrap dataframe")
+    logger.debug("Created chr-wise bootstrap dataframe.")
 
     return bootstrap_df
 
@@ -56,7 +56,7 @@ def segment_wise_jacknife_df(input_df):
     jacknife_df = jacknife_df.loc[jacknife_df['segment'].map(lambda x: x in cur_segments)].drop('segment', axis=1)
 
     logger.debug(
-        "Created segment-wise jackknife dataframe with {} out of the {} segments".format(len(cur_segments), 
+        "Created segment-wise jackknife dataframe with {} out of the {} segments.".format(len(cur_segments), 
                                                                                          len(segments)))
 
     return jacknife_df
@@ -120,7 +120,7 @@ def compare_trees(tree1, tree2, fail_on_different_terminals=True):
     # false if terminals are not the same
     if set(term_names1) != set(term_names2):
         if fail_on_different_terminals:
-            raise ValueError("Leaf names of the two trees are not the same:\ntree 1: {}\ntree 2:{}".format(
+            raise ValueError("Leaf names of the two trees are not the same:\ntree 1: {}\ntree 2: {}.".format(
                 set(term_names1), set(term_names2)))
         else:
             return False
@@ -142,7 +142,7 @@ def _single_bootstrap_run(input_df, fst, bootstrap_method, i, N_bootstrap, norma
         fastme=fastme)
 
     if (i+1) % (N_bootstrap//5) == 0:
-        logger.info('{}/{} ({}%) bootstrap runs completed'.format(i + 1, N_bootstrap, 
+        logger.info('{}/{} ({}%) bootstrap runs completed.'.format(i + 1, N_bootstrap, 
                                                                   int((i+1)/N_bootstrap*100)))
 
     return cur_final_tree
@@ -191,12 +191,12 @@ def run_bootstrap(input_df,
 
     if method == 'chr-wise':
         bootstrap_method = chr_wise_bootstrap_df
-        logger.info('Starting {} chr-wise bootstrap runs'.format(N_bootstrap))
+        logger.info('Starting {} chr-wise bootstrap runs.'.format(N_bootstrap))
     elif method == 'segment-wise':
-        logger.info('Starting {} segment-wise jackknife runs'.format(N_bootstrap))
+        logger.info('Starting {} segment-wise jackknife runs.'.format(N_bootstrap))
         bootstrap_method = segment_wise_jacknife_df
     else:
-        raise ValueError('method has to be either chr-wise or segment-wise')
+        raise ValueError('method has to be either chr-wise or segment-wise.')
 
     if seed is not None:
         np.random.seed(seed)
@@ -214,7 +214,7 @@ def run_bootstrap(input_df,
         try:
             from joblib import Parallel, delayed
         except ImportError:
-            raise ImportError("joblib must be installed for parallelization")
+            raise ImportError("joblib must be installed for parallelization.")
         initial_trees = Parallel(n_jobs=n_cores)(delayed(_single_bootstrap_run)(
             input_df, fst, bootstrap_method, i, N_bootstrap, normal_name, tree_method, fastme)
             for i in range(N_bootstrap))
@@ -238,11 +238,11 @@ def run_bootstrap(input_df,
         0, ascending=False).reset_index(drop=True)
     trees_df.rename({0: 'count', 1: 'note', 'index': 'tree'}, axis=1, inplace=True)
     trees_df['freq'] = trees_df['count'] / trees_df['count'].sum()
-    logger.info('A total of {} bootstrap trees were created'.format(len(trees_df)))
+    logger.info('A total of {} bootstrap trees were created.'.format(len(trees_df)))
 
     # Calculate the support tree from the bootstrap trees
     if original_tree is not None:
-        logger.info('Input tree provided. Calculating support tree')
+        logger.info('Input tree provided. Calculating support tree.')
         trees_list = []
         for _, row in trees_df.iterrows():
             trees_list += row['count'] * [row['tree']]
@@ -253,7 +253,7 @@ def run_bootstrap(input_df,
             clade.confidence = None
 
     else:
-        logger.debug('No input tree provided. Support tree is not calculated')
+        logger.debug('No input tree provided. Support tree is not calculated.')
         support_tree = None
 
     return trees_df, support_tree

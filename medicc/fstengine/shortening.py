@@ -21,6 +21,6 @@ def pair(left, right):
     a, a_keep = left
     b, b_keep = right
     if len(a) != len(b):
-        raise ValueError("Profiles have different lengths")
+        raise ValueError("Profiles have different lengths.")
     keep = a_keep | b_keep
     return a[keep].tobytes().decode('ascii'), b[keep].tobytes().decode('ascii')

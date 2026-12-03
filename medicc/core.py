@@ -95,7 +95,7 @@ def main(input_df,
     ## Reconstruct a tree
     if input_tree is None:
         ## Calculate pairwise distances
-        logger.info("Calculating pairwise distance matrices")
+        logger.info("Calculating pairwise distance matrices.")
         if use_fstengine:
             pairwise_distances = fstengine.pairwise_distances(CN_str_dict, asymm_fst, n_cores)
         elif n_cores is not None and n_cores > 1:
@@ -109,7 +109,7 @@ def main(input_df,
                               for s1, s2 in zip(*np.where((pairwise_distances == np.inf)))]
             raise MEDICCError("Evolutionary distances could not be calculated for some sample "
                               "pairings. Please check the input data.\n\nThe affected pairs are: "
-                              f"{affected_pairs}")
+                              f"{affected_pairs}.")
 
         logger.info("Inferring tree topology.")
         nj_tree = infer_tree_topology(
@@ -228,20 +228,20 @@ def create_cn_str_dict(input_data, separator="X"):
 
     cn_str_dict = {}
     if isinstance(input_data, pd.DataFrame):
-        logger.info('Creating copy-number strings for pd.DataFrame with the following data columns: {}'.format(
+        logger.info('Creating copy-number strings for pd.DataFrame with the following data columns: {}.'.format(
             input_data.columns.values))
         def aggregate_copy_number_profile(cnp):
             return separator.join([separator.join(["".join(x.astype('str'))
                                                    for _, x in cnp[allele].groupby('chrom', observed=False)]) for allele in cnp.columns])
 
     elif isinstance(input_data, pd.Series):
-        logger.info('Creating copy-number strings for pd.Series with the name {}'.format(input_data.name))
+        logger.info('Creating copy-number strings for pd.Series with the name {}.'.format(input_data.name))
         def aggregate_copy_number_profile(cnp):
             return separator.join(["".join(x.astype('str')) for _, x in cnp.groupby('chrom', observed=False)])
 
     else:
-        raise MEDICCError("Input to function create_standard_fsa_dict_from_data has to be either"
-                          "pd.DataFrame or pd.Series. \n input provided was {}".format(type(input_data)))
+        raise MEDICCError("Input to function create_standard_fsa_dict_from_data has to be either "
+                          "pd.DataFrame or pd.Series.\nInput provided was {}.".format(type(input_data)))
     
     for taxon, cnp in input_data.groupby('sample_id'):
         cn_str_dict[taxon] = aggregate_copy_number_profile(cnp)
@@ -334,8 +334,8 @@ def create_df_from_fsa(input_df: pd.DataFrame, fsa, separator: str = 'X'):
     number of rows and row index as the input_df. """
 
     if not isinstance(fsa, dict):
-        raise MEDICCError("fsa input to create_df_from_fsa has to be a dict"
-                          "Input type is {}".format(type(fsa)))
+        raise MEDICCError("fsa input to create_df_from_fsa has to be a dict. "
+                          "Input type is {}.".format(type(fsa)))
 
     samples = input_df.index.get_level_values('sample_id').unique()
     cn_str_dict = {node: tools.fsa_to_string(fsa[node]) for node in fsa if node not in samples}
@@ -392,11 +392,11 @@ def create_df_from_phasing_fsa(input_df: pd.DataFrame, fsas, separator: str = 'X
 
     alleles = input_df.columns
     if len(fsas) != 2:
-        raise MEDICCError("fsas has to be of length 2")
+        raise MEDICCError("fsas has to be of length 2.")
     if not all([isinstance(fsa, dict) for fsa in fsas]):
-        raise MEDICCError("all fsas entries have to be dicts")
+        raise MEDICCError("all fsas entries have to be dicts.")
     if fsas[0].keys() != fsas[1].keys():
-        raise MEDICCError("fsas keys have to be the same")
+        raise MEDICCError("fsas keys have to be the same.")
 
 
     output_df = input_df.copy()[[]]
@@ -406,7 +406,7 @@ def create_df_from_phasing_fsa(input_df: pd.DataFrame, fsas, separator: str = 'X
         cns_a = tools.fsa_to_string(fsas[0][sample]).split(separator)
         cns_b = tools.fsa_to_string(fsas[1][sample]).split(separator)
         if len(cns_a) != len(cns_b):
-            raise MEDICCError(f"length of alleles is not the same for sample {sample}")
+            raise MEDICCError(f"length of alleles is not the same for sample {sample}.")
 
         output_df.loc[sample, alleles[0]] = list(''.join(cns_a))
         output_df.loc[sample, alleles[1]] = list(''.join(cns_b))
@@ -419,7 +419,7 @@ def create_df_from_phasing_fsa(input_df: pd.DataFrame, fsas, separator: str = 'X
 
 def shorten_cn_strings(string_1, string_2):
     '''
-    Takes two strings string_1 and string_2 and removes entires that are consecutive duplicates in both strings.
+    Takes two strings string_1 and string_2 and removes entries that are consecutive duplicates in both strings.
 
     Example:
         Input:
@@ -441,11 +441,11 @@ def parallelization_calc_pairwise_distance(sample_labels, asymm_fst, CN_str_dict
     try:
         from joblib import Parallel, delayed
     except ImportError:
-        raise ImportError("joblib must be installed for parallelization")
+        raise ImportError("joblib must be installed for parallelization.")
 
     parallelization_groups = medicc.tools.create_parallelization_groups(len(sample_labels))
     parallelization_groups = [sample_labels[group] for group in parallelization_groups]
-    logger.info("Running {} parallel runs on {} cores".format(len(parallelization_groups), n_cores))
+    logger.info("Running {} parallel runs on {} cores.".format(len(parallelization_groups), n_cores))
 
     parallel_pairwise_distances = Parallel(n_jobs=n_cores)(delayed(calc_pairwise_distance_matrix)(
         asymm_fst, {key: val for key, val in CN_str_dict.items() if key in cur_group}, True)
@@ -604,7 +604,7 @@ def _run_fastme(pairwise_distances, labels, fastme):
 
     command = [executable, '-i', 'D.phy', '-o', 'T.nwk', '-m', 'B', '-n', '-s', '-T', '1',
                '-z', str(FASTME_SEED)]
-    logger.debug(f"Running {' '.join(command)}")
+    logger.debug(f"Running {' '.join(command)}.")
     with tempfile.TemporaryDirectory(prefix='medicc-fastme-') as tmpdir:
         with open(os.path.join(tmpdir, 'D.phy'), 'w') as f:
             f.write('\n'.join(lines) + '\n')
@@ -651,7 +651,7 @@ def update_branch_lengths(tree, fst, ancestor_fsa, normal_name='diploid', record
                 counts[parent, child] = count
             if not np.isfinite(distance):
                 raise MEDICCError(f"{child} cannot be reached from {parent}.")
-        logger.debug("Branch length from %s to %s: %s", parent, child, distance)
+        logger.debug("Branch length from %s to %s: %s.", parent, child, distance)
         edge.branch_length = distance
 
     try:
@@ -682,7 +682,7 @@ def summarize_patient(tree, pdm, sample_labels, normal_name='diploid', events_df
         pdm (pandas.DataFrame): Pairwise distance matrix between the samples
         sample_labels (list): List of all samples
         normal_name (str, optional): Name of normal sample. Defaults to 'diploid'.
-        events_df (pandas.DataFrame, optional): DataFrame containg all copy-number events. Defaults to None.
+        events_df (pandas.DataFrame, optional): DataFrame containing all copy-number events. Defaults to None.
 
     Returns:
         pandas.DataFrame: Summary DataFrame

@@ -25,7 +25,7 @@ loggers:
         handlers: [console]
         propagate: yes
     
-    # Loggers in submodules inheret their behavior from the 'medicc' logger but can be individually overwritten
+    # Loggers in submodules inherit their behavior from the 'medicc' logger but can be individually overwritten
     # medicc.io:
     #     level: INFO
     #     handlers: [console]

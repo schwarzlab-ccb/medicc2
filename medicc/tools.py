@@ -66,9 +66,9 @@ def format_chromosomes(ds):
             chrcats += ['chrY',]
         newchr = pd.Categorical(newchr, categories=chrcats)
     else:
-        logger.warning("Could not match the chromosome labels. Rename the chromosomes according chr1, "
-                    "chr2, ... to avoid potential errors."
-                    "Current format: {}".format(ds.unique()))
+        logger.warning("Could not match the chromosome labels. Rename the chromosomes according to chr1, "
+                    "chr2, ... to avoid potential errors. "
+                    "Current format: {}.".format(ds.unique()))
         newchr = pd.Categorical(ds, categories=ds.unique())
     assert not newchr.isna().any(), "Could not reformat chromosome labels. Rename according to chr1, chr2, ..."
     return newchr

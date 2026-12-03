@@ -41,7 +41,7 @@ def evolve(cnstr, mu=5, plen=0.2, pwgd=0.05, pgain=0.5, maxcn=8, mincn=0, verbos
 def _mutate(cnstr, event, start, end, maxcn, mincn, ignore_chr_boundaries=False, verbose=True):
     """ Mutates an individual copy-number string, e.g. 1111X111111. """
     if verbose:
-        logger.info(f"{event} event from {start} to {end}")
+        logger.info(f"{event} event from {start} to {end}.")
     for i in range(start, end):
         if cnstr[i]=='X':
             if ignore_chr_boundaries:
@@ -61,7 +61,7 @@ def _mutate(cnstr, event, start, end, maxcn, mincn, ignore_chr_boundaries=False,
             if newcn < mincn:
                 newcn = mincn
         else:
-            logger.error('unknown event')
+            logger.error('Unknown event.')
             newcn = oldcn
         cnstr[i] = tools.int2hex(newcn)
 
@@ -161,7 +161,7 @@ def rcoal(n, tips = None, uniform_branch_length=False, normal_name='diploid'):
         reordered = pd.concat([reordered, edge.iloc[[root]]])
         edge.drop(edge.index[root], inplace = True)
         while  not edge.empty:
-            if (set (edge.a.isin([parent[-1]]))) == {False}:#checks if both occurences took place, and value can be popped out of stack
+            if (set (edge.a.isin([parent[-1]]))) == {False}:#checks if both occurrences took place, and value can be popped out of stack
                 del parent[-1]
             if child <= n :
                 root = edge.a.isin([parent[-1]]).idxmax()

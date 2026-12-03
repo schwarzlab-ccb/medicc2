@@ -21,10 +21,10 @@ def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv',
         raise MEDICCIOError("Maximum copy number must be <= 8.")
 
     if len(allele_columns) == 1 and not total_copy_numbers:
-        logger.warning('You have provided only one allele column but the --total-copy-numbers flag was not set')
+        logger.warning('You have provided only one allele column but the --total-copy-numbers flag was not set.')
     if total_copy_numbers and not len(allele_columns) == 1:
         raise MEDICCIOError("You have set the --total-copy-numbers flag but provided more than one allele column. "
-                            "Set allele columns with the flag --input-allele-columns")
+                            "Set allele columns with the flag --input-allele-columns.")
 
     ## Read in input data
     if input_type.lower() == "fasta" or input_type.lower() == 'f':
@@ -43,13 +43,13 @@ def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv',
     duplicated_entries = input_df_stacked.duplicated(keep=False)
     if duplicated_entries.any():
         logger.warning("Duplicated entries found in input data: "
-                    f"{input_df_stacked.index[duplicated_entries]}")
+                    f"{input_df_stacked.index[duplicated_entries]}.")
 
     normal_value = '2' if total_copy_numbers else '1'
     normal_samples = np.setdiff1d(input_df_stacked.index[
         (input_df_stacked == normal_value).all(axis=1)], normal_name)
     if len(normal_samples) > 0:
-        logger.warning(f"Diploid samples found in input data: {normal_samples}")
+        logger.warning(f"Diploid samples found in input data: {normal_samples}.")
     if len(normal_samples) == len(np.unique(input_df.index.get_level_values('sample_id'))):
         logger.warning("All samples are diploid! MEDICC2 results will be meaningless!")
     
@@ -59,7 +59,7 @@ def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv',
     nsamples = input_df.index.get_level_values('sample_id').unique().shape[0]
     nchr = input_df.index.get_level_values(chrom_column).unique().shape[0]
     nsegs = input_df.loc[normal_name,:].shape[0]
-    logger.info(f"Read {nsamples} samples, {nchr} chromosomes, {nsegs} segments per sample")
+    logger.info(f"Read {nsamples} samples, {nchr} chromosomes, {nsegs} segments per sample.")
 
     gaps = (input_df.loc[normal_name].eval('start') - 
             np.roll(input_df.loc[normal_name].eval('end'), 1)).values
@@ -142,7 +142,7 @@ def validate_input(input_df, symbol_table=None, normal_name='diploid', min_sampl
     # Check if all samples have same segments
     if input_df.unstack('sample_id').isna().sum().sum() != 0:
         raise MEDICCIOError("The samples have different segments!\n"
-                            "Total number of unique segments: {}\n".format(len(input_df.unstack('sample_id'))))
+                            "Total number of unique segments: {}\n.".format(len(input_df.unstack('sample_id'))))
 
     if symbol_table is not None:
         # Check if symbols are in symbol table
@@ -150,7 +150,7 @@ def validate_input(input_df, symbol_table=None, normal_name='diploid', min_sampl
         data_chars = set(input_df.values.flatten())
         if not data_chars.issubset(alphabet):
             not_in_set = data_chars.difference(alphabet)
-            raise MEDICCIOError(f"Not all input symbols are contained in symbol table. Offending symbols: {str(not_in_set)}")
+            raise MEDICCIOError(f"Not all input symbols are contained in symbol table. Offending symbols: {str(not_in_set)}.")
 
 
     logger.info('Input data is valid!')
@@ -162,16 +162,16 @@ def filter_by_segment_length(input_df, filter_size):
 
 
 def _read_tsv_as_dataframe(path, allele_columns=['cn_a','cn_b'], maxcn=8, chrom_column='chrom'):
-    logger.info(f"Reading TSV file {path}")
+    logger.info(f"Reading TSV file {path}.")
     input_file = pd.read_csv(path, sep = "\t")
     input_file["sample_id"] = input_file["sample_id"].astype(str)
     columnn_names = ['sample_id', chrom_column, 'start', 'end'] + allele_columns
     if len(np.setdiff1d(columnn_names, input_file.columns)) > 0:
         raise MEDICCIOError(f"TSV file needs the following columns: sample_id, chrom, start, end and the allele columns ({allele_columns})"
-                            "\nMissing columns are: {}".format(
+                            "\nMissing columns are: {}.".format(
                                 np.setdiff1d(columnn_names, input_file.columns)))
 
-    logger.info(f"Successfully read input file. Using columns: {', '.join(columnn_names)}")
+    logger.info(f"Successfully read input file. Using columns: {', '.join(columnn_names)}.")
     input_file = input_file[columnn_names]
     for c in allele_columns:
         if input_file[c].dtype in [np.dtype('float64'), np.dtype('float32')]:
@@ -192,7 +192,7 @@ def _read_tsv_as_dataframe(path, allele_columns=['cn_a','cn_b'], maxcn=8, chrom_
 
 
 def _read_fasta_as_dataframe(infile: str, separator: str = 'X', allele_columns = ['cn_a','cn_b'], maxcn: int = 8):
-    """Reads FASTA decriptor file (old MEDICC input format) and reads the corresponding FASTA files to generate
+    """Reads FASTA descriptor file (old MEDICC input format) and reads the corresponding FASTA files to generate
     a data frame with the same format as the input TSV format. """
     logger.info(f"Reading FASTA dataset from description file {infile}.")
     description_file = pd.read_csv(infile,
@@ -260,17 +260,17 @@ def add_normal_sample(df, normal_name, allele_columns=['cn_a','cn_b'], total_cop
         normal_value = '1'
 
     if normal_name is not None and normal_name not in samples:
-        logger.info(f"Normal sample '{normal_name}' not found, adding artifical normal by the name: '{normal_name}'.")
+        logger.info(f"Normal sample '{normal_name}' not found, adding artificial normal by the name: '{normal_name}'.")
         tmp = df.unstack('sample_id')
         for col in allele_columns:
             tmp.loc[:, (col, normal_name)] = normal_value
         tmp = tmp.stack('sample_id')
         tmp = tmp.reorder_levels(['sample_id', chrom_column, 'start', 'end']).sort_index()
     else:
-        logger.info(f"Sample '{normal_name}' was found in data is is used as normal")
+        logger.info(f"Sample '{normal_name}' was found in data and is used as normal.")
         if np.any(df.loc[normal_name] == '0'):
             logger.warning("The provided normal sample contains segments with copy number 0. "
-                        "If any other sample has non-zero values in these segments, MEDICC will crash")
+                        "If any other sample has non-zero values in these segments, MEDICC will crash.")
         if np.any(df.loc[normal_name] != normal_value):
             logger.warning("The provided normal sample contains segments with copy number != {}.".format(normal_value))
 
@@ -281,7 +281,7 @@ def add_normal_sample(df, normal_name, allele_columns=['cn_a','cn_b'], total_cop
 
 def write_tree_files(tree, out_name: str, plot_tree=True, draw_ascii=False, normal_name='diploid',
                      show_wgds=True):
-    """Writes a Newick, PhyloXML, Ascii graphic and PNG grahic file of the tree. """
+    """Writes a Newick, PhyloXML, Ascii graphic and PNG graphic file of the tree. """
     Bio.Phylo.write(tree, out_name + ".new", "newick")
     Bio.Phylo.write(tree, out_name + ".xml", "phyloxml")
 
@@ -320,7 +320,7 @@ def import_tree(tree_file, normal_name='diploid', file_format='newick', quality_
     input_tree = Bio.Phylo.BaseTree.copy.deepcopy(tree)
     tmpsearch = [c for c in input_tree.find_clades(name = normal_name)]
     if len(tmpsearch) == 0:
-        raise ValueError(f"normal name '{normal_name}' not found in tree")
+        raise ValueError(f"normal name '{normal_name}' not found in tree.")
     normal_name = tmpsearch[0]
     root_path = input_tree.get_path(normal_name)[::-1]
 

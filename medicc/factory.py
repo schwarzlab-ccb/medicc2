@@ -104,7 +104,7 @@ def create_1step_WGD_fst(symbol_table, separator='X', wgd_cost=1, minimize=True,
     """One optional WGD; wgd_cap saturates x2 outputs at the alphabet maximum."""
 
     if wgd_cap and not wgd_x2:
-        raise ValueError("wgd_cap requires wgd_x2")
+        raise ValueError("wgd_cap requires wgd_x2.")
 
     if total_cn:
         wgd_distance = 2.

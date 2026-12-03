@@ -8,7 +8,7 @@ import importlib.machinery
 import os
 from dataclasses import dataclass
 
-# medicc/objects/ancestral_parts.txt, next to this package (written in step 4)
+# medicc/objects/ancestral_parts.txt, next to this package
 PARTS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
                           'objects', 'ancestral_parts.txt')
 SYMBOLS = set('012345678X')
@@ -28,10 +28,10 @@ class ModelConfig:
     def __post_init__(self):
         for name in ('total_copy_numbers', 'no_wgd'):
             if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"{name} must be a boolean")
+                raise ValueError(f"{name} must be a boolean.")
 
 def library():
-    """Load _fstengine*.so (next to this file) once per process and declare the C signatures"""
+    """Load _fstengine*.so (next to this file) once per process and declare the C signatures."""
     global _library
     if _library is not None:
         return _library
@@ -73,7 +73,7 @@ def library():
     return lib
 
 class Message:
-    """Owner of one engine message: the optimal profiles of a tree node, and their cost"""
+    """Owner of one engine message: the optimal profiles of a tree node, and their cost."""
     """The Python Message doesn't hold the message. It holds a ticket to it. The real Message (fst, offset, length) 
     lives in C++ memory, and Python keeps only its address in self.handle."""
 
@@ -90,7 +90,7 @@ class Message:
 
     def check_open(self):
         if not self.handle:
-            raise ValueError("Closed message")
+            raise ValueError("Closed message.")
 
     def close(self):
         if getattr(self, 'handle', None):
@@ -102,12 +102,12 @@ class Message:
 
 
 class Model:
-    """One engine handle. Use it as a context manager to release it deterministically"""
+    """One engine handle. Use it as a context manager to release it deterministically."""
 
     def __init__(self, config=None):
         self.config = config or ModelConfig()
         if not isinstance(self.config, ModelConfig):
-            raise TypeError("config must be a medicc.fstengine.ModelConfig")
+            raise TypeError("config must be a medicc.fstengine.ModelConfig.")
         self.handle = None
         self.lib = library()
         self.handle = self.lib.fstengine_load(PARTS_FILE.encode(), self.config.no_wgd)
@@ -116,26 +116,26 @@ class Model:
 
     def check_open(self):
         if not self.handle:
-            raise ValueError("Closed model")
+            raise ValueError("Closed model.")
 
     @staticmethod
     def check_profile(profile):
         if not isinstance(profile, str) or not set(profile) <= SYMBOLS:
-            raise ValueError("Expected a string of copy numbers 0..8 and separators X")
+            raise ValueError("Expected a string of copy numbers 0..8 and separators X.")
 
     def check_message(self, message):
         if not isinstance(message, Message):
-            raise TypeError("Expected an fstengine message")
+            raise TypeError("Expected an fstengine message.")
         message.check_open()
 
     def string(self, profile):
-        """Return the message that accepts only profile at cost 0"""
+        """Return the message that accepts only profile at cost 0."""
         self.check_open()
         self.check_profile(profile)
         return Message(self, self.lib.am_string(profile.encode()))
 
     def join(self, left, right):
-        """Return the message of all minimum-cost common ancestors of two child message"""
+        """Return the message of all minimum-cost common ancestors of two child messages."""
         self.check_open()
         self.check_message(left)
         self.check_message(right)
@@ -181,7 +181,7 @@ class Model:
         self.check_profile(x)
         self.check_profile(y)
         if len(x) != len(y) or any((a == 'X') != (b == 'X') for a, b in zip(x, y)):
-            raise ValueError("Profiles have different chromosome layouts")
+            raise ValueError("Profiles have different chromosome layouts.")
 
     def branch_score(self, parent, child):
         """Return (directed score, fewest WGDs attaining it), or (inf, None) if unreachable."""
@@ -213,9 +213,9 @@ class Model:
         else:
             score, count = branch_score
             if count is None:
-                raise RuntimeError("No finite directed history")
+                raise RuntimeError("No finite directed history.")
             if count not in range(3):
-                raise ValueError("Expected a WGD count of 0, 1, or 2")
+                raise ValueError("Expected a WGD count of 0, 1, or 2.")
             text = self.lib.fstengine_history_from_score(self.handle, parent.encode(), child.encode(), score, count)
         if text is None:
             raise RuntimeError(self.lib.am_error().decode())
