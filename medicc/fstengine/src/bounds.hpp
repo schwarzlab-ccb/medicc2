@@ -1,7 +1,9 @@
 #pragma once
 // Lower and upper bounds that order and prune the exact searches. Upper bounds
 // are concrete feasible histories (upper_bound_with_wgd); lower bounds relax the capped L_LOH
-// at segment boundaries (tables in chromosome_constants.hpp, made by tools/generate_chromosome_bound.py)
+// at segment boundaries (tables in chromosome_constants.hpp, made by tools/generate_chromosome_bound.py).
+// The tables are for the capped doubling; they stay admissible for the uncapped one, whose
+// histories are a subset of the capped histories at the same cost.
 // Branches are the 3x3 combinations of WGD counts on the two sides of a join or pair score.
 
 #include <algorithm>
@@ -93,12 +95,24 @@ static double upper_bound_no_wgd(const std::string &source, const std::string &t
     }
     return total;
 }
-static std::string doubled(std::string word, int k) {
-    // Apply wgd operation to a word
+// Apply k WGDs to a word. Capped: c -> min(2^k c, 8). Uncapped: c -> 2^k c, and the empty
+// string if any 2^k c > 8 (some doubling would read a copy number above 4: no such history).
+static std::string doubled(std::string word, int k, bool capped = true) {
     for (char &c : word)
-        if (c != 'X')
-            c = '0' + std::min(8, (c - '0') * (1 << k));
+        if (c != 'X') {
+            int v = (c - '0') * (1 << k);
+            if (!capped && v > 8)
+                return std::string();
+            c = '0' + std::min(8, v);
+        }
     return word;
+}
+// upper_bound_no_wgd on a doubled word; infinity if the doubling is impossible
+static double upper_bound_doubled(const std::string &source, int k, const std::string &target, bool capped) {
+    auto word = doubled(source, k, capped);
+    if (word.size() != source.size())
+        return infinity;
+    return upper_bound_no_wgd(word, target);
 }
 // The smallest copy number that is >= cn after k doublings: cn / 2 ^k, rounded up
 // Example: cn = 5, k = 1 -> 3, (1 * 2 < 5; 2 * 2 < 5; but 3 * 2 = 6 > 5), i.e.
@@ -111,9 +125,10 @@ static int smallest_before_doublings(int cn, int k) {
 }
 // The upper bound WITH WGDs
 // We try 9 common ancestor (11..1, 22..2, ... , 88..8 and an ancestor where every bin is smallest_before_doublings)
-static double upper_bound_with_wgd(const std::string &x, const std::string &y, int k, int j, bool directed) {
+static double upper_bound_with_wgd(const std::string &x, const std::string &y, int k, int j, bool directed,
+                                   bool capped = true) {
     if (directed)
-        return upper_bound_no_wgd(doubled(x, j), y);
+        return upper_bound_doubled(x, j, y, capped);
     if (x.size() != y.size())
         return infinity;
     double best = infinity;
@@ -125,8 +140,8 @@ static double upper_bound_with_wgd(const std::string &x, const std::string &y, i
                 return infinity;
             ancestor[i] = x[i] == 'X' ? 'X' : char('0' + c);
         }
-        best = std::min(best, upper_bound_no_wgd(doubled(ancestor, k), x)
-            + upper_bound_no_wgd(doubled(ancestor, j), y));
+        best = std::min(best, upper_bound_doubled(ancestor, k, x, capped)
+            + upper_bound_doubled(ancestor, j, y, capped));
     }
     // smallest before doublings function
     for (size_t i = 0; i < x.size(); ++i)
@@ -135,8 +150,8 @@ static double upper_bound_with_wgd(const std::string &x, const std::string &y, i
             int smallest_before_doublings_y = smallest_before_doublings(y[i] - '0', j);
             ancestor[i] = char('0' + std::max(smallest_before_doublings_x, smallest_before_doublings_y));
         }
-    return std::min(best, upper_bound_no_wgd(doubled(ancestor, k), x)
-        + upper_bound_no_wgd(doubled(ancestor, j), y));
+    return std::min(best, upper_bound_doubled(ancestor, k, x, capped)
+        + upper_bound_doubled(ancestor, j, y, capped));
 }
 static double lower_bound_with_wgd(const std::string &x, const std::string &y, int branch) {
     // A single path through the boundary relaxation; no graph search needed
@@ -247,7 +262,7 @@ message_bounds(Model &model, const std::vector<std::pair<Message, Message>> &par
                 bounds.lower[branch] =
                     (directed ? 0 : lower_bound_message(lm, rm, branch)) + l.second + r.second;
                 bounds.upper[branch] =
-                    upper_bound_with_wgd(l.first, r.first, k, j, directed) + l.second + r.second;
+                    upper_bound_with_wgd(l.first, r.first, k, j, directed, model.capped_wgd) + l.second + r.second;
             }
     }
     return out;

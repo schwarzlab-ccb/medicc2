@@ -163,6 +163,11 @@ parser.add_argument("--fst-chr-separator", type=str, dest='fst_chr_separator', d
 parser.add_argument("--wgd-x2", action='store_true', default=False, dest='wgd_x2',
                     help='Expert option: no effect, the built-in model always treats WGD as a x2 '
                          'operation (default: False).', required=False)
+parser.add_argument("--no-cap-wgd", action='store_true', default=False, dest='no_cap_wgd',
+                    help='''Expert option: by default a WGD doubles every copy number and caps the result
+                    at 8 (c -> min(2c, 8)). With --no-cap-wgd a WGD only doubles copy numbers 0 to 4
+                    (to 0, 2, 4, 6, 8): a WGD is impossible while any copy number is 5 to 8.
+                    Built-in model only (default: False).''', required=False)
 args = parser.parse_args()
 
 if args.prune_weight < 0:
@@ -207,9 +212,14 @@ else:
 logger.info("Reading FST.")
 if args.wgd_x2:
     logger.info("--wgd-x2 has no effect: the built-in model always treats WGD as x2.")
+if args.fst is not None and args.no_cap_wgd:
+    logger.warning("--no-cap-wgd has no effect with --fst (custom FST).")
+if args.no_cap_wgd:
+    logger.info("Uncapped WGD: only copy numbers 0-4 can be doubled (--no-cap-wgd).")
 fst = medicc.io.read_fst(user_fst=args.fst, 
                          no_wgd=args.no_wgd,
-                         total_copy_numbers=args.total_copy_numbers)
+                         total_copy_numbers=args.total_copy_numbers,
+                         capped_wgd=not args.no_cap_wgd)
 
 if args.user_tree is not None:
     logger.info("Importing user tree.")

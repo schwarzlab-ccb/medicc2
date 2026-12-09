@@ -6,6 +6,8 @@ Parts:
     A       L_LOH o G, made small
     AD      A o D, made small; D = capped doubling c -> min(2c, 8), X -> X, cost 0
             (the engine charges the WGD cost once per genome, not per bin)
+    AD_UNCAPPED  A o D', made small; D' = uncapped doubling: only 0..4 are doubled
+            (c -> 2c), 5..8 cannot pass a WGD (used with --no-cap-wgd)
 
 File format, one block per part:
     NAME n_states start n_arcs
@@ -28,8 +30,11 @@ MAX_CN = 8
 SEPARATOR = 'X'
 NOT_FINAL = 100000000
 
-def doubling(sym):
-    """D: every symbol c -> min(2c, MAX_CN), X -> X, cost 0. One state, start and final."""
+def doubling(sym, capped=True):
+    """D: every symbol c -> min(2c, MAX_CN), X -> X, cost 0. One state, start and final.
+
+    capped=False: only c with 2c <= MAX_CN are doubled (0..4 -> 0, 2, 4, 6, 8); 5..8 have no arc.
+    """
     d = fstlib.Fst()
     d.set_input_symbols(sym)
     d.set_output_symbols(sym)
@@ -37,6 +42,8 @@ def doubling(sym):
     d.set_start(q)
     d.set_final(q, 0)
     for c in [str(i) for i in range(MAX_CN + 1)] + [SEPARATOR]:
+        if not capped and c != SEPARATOR and 2 * int(c) > MAX_CN:
+            continue
         d.add_arc(q, (c, c if c == SEPARATOR else str(min(2 * int(c), MAX_CN)), 0, q))
     return d
 
@@ -45,7 +52,8 @@ def build_parts():
     p = medicc.create_copynumber_fst(symbol_table=sym, sep=SEPARATOR, enable_wgd=False, output_all=True)
     a = fstlib.encode_determinize_minimize(p['L_LOH'] * p['G'])
     ad = fstlib.encode_determinize_minimize(a * doubling(sym))
-    return {"L_LOH": p['L_LOH'], 'G': p['G'], 'A': a, 'AD': ad}, sym
+    ad_uncapped = fstlib.encode_determinize_minimize(a * doubling(sym, capped=False))
+    return {"L_LOH": p['L_LOH'], 'G': p['G'], 'A': a, 'AD': ad, 'AD_UNCAPPED': ad_uncapped}, sym
 
 def export(name, f, sym):
     """One text block. Breadth-first state numbering from the start state
