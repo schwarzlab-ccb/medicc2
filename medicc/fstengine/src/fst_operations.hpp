@@ -8,15 +8,16 @@
 static thread_local std::string error, output;
 static int label(char c) {
     if (c == 'X')
-        return 10;
-    if (c >= '0' && c <= '8')
-        return c - '0' + 1;
+        return X_LABEL;
+    int cn = cn_of(c);
+    if (cn >= 0)
+        return cn + 1;
     throw std::runtime_error("Invalid symbol");
 }
 static char symbol(int l) {
-    if (l < 1 || l > 10)
+    if (l < 1 || l > X_LABEL)
         throw std::runtime_error("Invalid symbol");
-    return l == 10 ? 'X' : char('0' + l - 1);
+    return l == X_LABEL ? 'X' : cn_char(l - 1);
 }
 static void check(const Fst &f) {
     if (f.Properties(fst::kError, false))
@@ -66,9 +67,9 @@ static Layers layers(const Message &m) {
                 throw std::runtime_error("Message is not fixed length");
             for (fst::ArcIterator<Vec> it(m.fst, state); !it.Done(); it.Next()) {
                 const auto &a = it.Value();
-                if (d == m.length || a.ilabel != a.olabel || a.ilabel < 1 || a.ilabel > 10)
+                if (d == m.length || a.ilabel != a.olabel || a.ilabel < 1 || a.ilabel > X_LABEL)
                     throw std::runtime_error("Invalid message arc");
-                if (a.ilabel != 10) // "X"
+                if (a.ilabel != X_LABEL) // "X"
                     out.after_x[d + 1] = false;
                 if (out.depth[a.nextstate] < 0) {
                     out.depth[a.nextstate] = d + 1;

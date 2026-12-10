@@ -71,12 +71,15 @@ setup(
                   extra_link_args=extra_link_args,
                   language = "c++")
     ]) + [
-        Extension("medicc.fstengine._fstengine",
-                  ["medicc/fstengine/src/fstengine.cpp"],
-                  depends=glob.glob("medicc/fstengine/src/*.hpp"),
+        # The engine, once per maximum copy number (MAX_CN is a compile-time constant, see
+        # fstengine/src/types.hpp); medicc/fstengine/model.py loads the one that is asked for.
+        Extension(f"medicc.fstengine._fstengine{max_cn}",
+                  [f"medicc/fstengine/src/fstengine{max_cn}.cpp"],  # sets FSTENGINE_MAX_CN, includes fstengine.cpp
+                  depends=glob.glob("medicc/fstengine/src/*.hpp") + ["medicc/fstengine/src/fstengine.cpp"],
                   libraries=["fst"],
-                  extra_compile_args=extra_compile_args + ['-O3'],
+                  extra_compile_args=extra_compile_args + ['-O3', '-fvisibility=hidden'],
                   extra_link_args=extra_link_args,
-                  language="c++"),
+                  language="c++")
+        for max_cn in (8, 16)
     ]
 )

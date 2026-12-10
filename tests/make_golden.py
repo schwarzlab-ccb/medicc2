@@ -1,9 +1,9 @@
 """Freeze the oracle's answers on every two-bin profile.
 
 Writes medicc/test_data/two_bin_oracle.npz with
-    words       the 81 words "00" .. "88"
-    directed    81x81, directed[i, j] = T(words[i], words[j])   (parent -> child)
-    undirected  81x81, undirected[i, j] = K(words[i], words[j]) (pair distance)
+    words       the (MAX_CN + 1)^2 words "00" .. "gg" (copy-number symbols 0-9, a-g)
+    directed    directed[i, j] = T(words[i], words[j])   (parent -> child)
+    undirected  undirected[i, j] = K(words[i], words[j]) (pair distance)
 inf means "impossible". Run once:  python -B tests/make_golden.py
 """
 from pathlib import Path
@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from oracle import MAX_CN, Oracle, _total, _words
+import medicc
 
 OUTPUT = ROOT / "medicc/test_data/two_bin_oracle.npz"
 
@@ -23,7 +24,8 @@ OUTPUT = ROOT / "medicc/test_data/two_bin_oracle.npz"
 def main():
     start = time.time()
     o = Oracle()
-    words = [f"{a}{b}" for a in range(MAX_CN + 1) for b in range(MAX_CN + 1)]
+    symbols = medicc.tools.CN_SYMBOLS[:MAX_CN + 1]
+    words = [a + b for a in symbols for b in symbols]
     index = {w: i for i, w in enumerate(words)}
     n = len(words)
 

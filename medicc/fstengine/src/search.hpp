@@ -10,7 +10,6 @@
 // can still lead to another, equally good answer.
 #include "fst_operations.hpp"
 #include "astar.hpp"
-#include "pair_filter.hpp"
 
 // Queue order: smaller distance first. 'distance' is the vector ShortestDistance fills.
 struct Priority {
@@ -34,7 +33,6 @@ class BoundQueue : public fst::ShortestFirstQueue<int, Priority> {
     const std::vector<W> &distance;
     const Heuristic *heuristic;
     bool ties; // true: keep every optimal path; false: the cost alone is enough
-    ComposeBudget *budget;
     double priority() const { // a function that calculates f = g + h for the heap head
         int s = Base::Head();
         return distance[s].Value() + (heuristic ? (*heuristic)(s) : 0);
@@ -46,10 +44,8 @@ public:
     std::vector<int> settled;
 
     // constructor in C++
-    BoundQueue(const Fst &f, const std::vector<W> &d, double cap, bool all, const Heuristic *h,
-                ComposeBudget *context = nullptr)
-        : Base(Priority{&d, h}), graph(f), distance(d), heuristic(h), ties(all),
-                        budget(context), best(cap) {}
+    BoundQueue(const Fst &f, const std::vector<W> &d, double cap, bool all, const Heuristic *h)
+        : Base(Priority{&d, h}), graph(f), distance(d), heuristic(h), ties(all), best(cap) {}
 
     // OpenFST stops when the queue says it is empty. Say so early when the cheapest
     // waiting state cannot beat (or, without ties, cannot equal) the best answer.
@@ -67,11 +63,6 @@ public:
             best = value;
             found = true;
         }
-        if (budget) { // the pair filter drops arcs above best (see pair_filter.hpp)
-            budget->cap = best;
-            budget->active_state = s;
-            budget->active_g = distance[s].Value();
-        }
         settled.push_back(s);
         Base::Dequeue();
     }
@@ -85,12 +76,12 @@ struct Search {
 // Cheapest path through 'graph' that costs at most 'cap'. With 'retain', also return
 // the tight graph: every optimal path, with costs reset to 0 (the cost is in 'cost').
 static Search search(const Fst &graph, double cap, bool retain,
-                     const Heuristic *heuristic = nullptr, ComposeBudget *budget = nullptr) {
+                     const Heuristic *heuristic = nullptr) {
     Search out;
     if (cap < 0)
         return out;
     std::vector<W> distance;
-    BoundQueue queue(graph, distance, cap, retain, heuristic, budget);
+    BoundQueue queue(graph, distance, cap, retain, heuristic);
     fst::ShortestDistanceOptions<Arc, BoundQueue, fst::AnyArcFilter<Arc>> opts(&queue, {});
     fst::ShortestDistance(graph, &distance, opts);
     check(graph);

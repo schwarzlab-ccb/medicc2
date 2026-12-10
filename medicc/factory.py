@@ -71,9 +71,11 @@ def create_loh_fst(symbol_table, separator='X'):
     myfst.set_input_symbols(symbol_table)
     myfst.set_output_symbols(symbol_table)
 
-    myfst.add_states(9)
+    # state d > 0: a running LOH of depth d; depths up to the maximum copy number
+    max_cn = max(cns.values())
+    myfst.add_states(max_cn + 1)
     myfst.set_start(0)
-    for i in range(9):
+    for i in range(max_cn + 1):
         myfst.set_final(i, 0)
 
     ## match 0 -> 0
@@ -82,7 +84,7 @@ def create_loh_fst(symbol_table, separator='X'):
         myfst.add_arc(0, (separator, separator, 0, 0))  # add separator
 
     ## others
-    for state in range(1, 9):
+    for state in range(1, max_cn + 1):
         cost = state
         myfst.add_arcs(0, [(s, t, cost, state) for s in cns.keys()
                            for t in cns.keys() if (cns[s]-cns[t]) == cost and t == '0'])
@@ -167,9 +169,27 @@ def create_nstep_fst(n, one_step_fst, minimize=True):
     return nstep_fst
 
 
+def create_power_fst(k, one_step_fst):
+    """one_step_fst composed with itself k times in total (k >= 1); the same FST as
+    create_nstep_fst(k - 1, one_step_fst), by repeated squaring (encode-determinize-minimize after
+    every product). The step-by-step composition grows exponentially in time with the maximum copy
+    number (minutes at 12, hours at 16), squaring does not."""
+    if k < 1:
+        raise ValueError("k must be at least 1.")
+    result, base = None, one_step_fst
+    while True:
+        if k & 1:
+            result = base if result is None else fstlib.encode_determinize_minimize(result * base)
+        k >>= 1
+        if not k:
+            result.arcsort(sort_type='olabel')
+            return result
+        base = fstlib.encode_determinize_minimize(base * base)
+
+
 def create_copynumber_fst(symbol_table, sep='X', enable_wgd=False, wgd_cost=1, 
                           max_num_wgds=3, wgd_x2=False, output_all=False, total_cn=False,
-                          exact_nowgd=True, max_pre_wgd_losses=8, exact_wgd=False):
+                          exact_nowgd=True, max_pre_wgd_losses=None, exact_wgd=False):
     """ Creates the tree FST T which computes the asymmetric MED.
     The current creation is based on a trade-off. In the absence of WGDs (and the default "exact_nowgd=True"),
     the FST is exact wr.t. combined LOH-losses (i.e 21 -> 10 is counted as one event), however,
@@ -180,15 +200,20 @@ def create_copynumber_fst(symbol_table, sep='X', enable_wgd=False, wgd_cost=1,
     this is required: 22X1X1X1 -> 10X2X2X2, 4 events with exact_wgd and 5 otherwise.)
 
     For `exact_nowgd=False` the legacy version is created which never combines losses and LOHs.
+
+    max_pre_wgd_losses: most overlapping losses in L_LOH; None = the maximum copy number
+    (8 for the 0..8 alphabet, as before).
     """
     n = len(_get_int_cns_from_symbol_table(symbol_table, sep))
+    if max_pre_wgd_losses is None:
+        max_pre_wgd_losses = n - 1
 
     L_1step = create_1step_del_fst(symbol_table, sep, exclude_zero=True)
-    L = create_nstep_fst(n-1, L_1step)
+    L = create_power_fst(n, L_1step)
     LG = fstlib.encode_determinize_minimize(L*~L)
     G = ~L
     L_LOH_1step = create_1step_del_fst(symbol_table, sep, exclude_zero=False)
-    L_LOH = create_nstep_fst(max_pre_wgd_losses-1, L_LOH_1step)
+    L_LOH = create_power_fst(max_pre_wgd_losses, L_LOH_1step)
     LOH = create_loh_fst(symbol_table, sep)
     
     if enable_wgd:

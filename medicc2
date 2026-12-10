@@ -149,9 +149,11 @@ parser.add_argument("-vv", "--debug", action='store_true', default=False,
                     help='Enable more verbose output (default: False).', required=False)
 parser.add_argument("--silent", action='store_true', default=False,
                     help='Hide all output (default: False).', required=False)
-parser.add_argument("--maxcn", type=int, dest='maxcn', default=8,
-                    help='''Expert option: maximum CN at which the input is capped. Does not change FST.
-                            The maximum possible value is 8 (default: 8).''')
+parser.add_argument("--maxcn", type=int, dest='maxcn', default=16, choices=[8, 16],
+                    help='''Expert option: maximum copy number, 8 or 16. The input is capped at it and the
+                            built-in model is the one for copy numbers 0 to maxcn; a WGD doubles copy
+                            numbers up to maxcn / 2. 8 is faster. Does not change a custom --fst
+                            (default: 16).''')
 parser.add_argument("--prune-weight", type=int, dest='prune_weight', default=0,
                     help='''Expert option: Prune weight in ancestor reconstruction. Values >0 are not
                             supported by the built-in model yet (work in progress), only with --fst (default: 0).''')
@@ -163,6 +165,10 @@ parser.add_argument("--fst-chr-separator", type=str, dest='fst_chr_separator', d
 parser.add_argument("--wgd-x2", action='store_true', default=False, dest='wgd_x2',
                     help='Expert option: no effect, the built-in model always treats WGD as a x2 '
                          'operation (default: False).', required=False)
+parser.add_argument("--no-cap-wgd", action='store_true', default=False, dest='no_cap_wgd',
+                    help='Expert option: no effect, the built-in model always uses the uncapped WGD: '
+                         'only copy numbers 0 to maxcn / 2 are doubled and a WGD is impossible while any '
+                         'copy number is above maxcn / 2 (default: False).', required=False)
 args = parser.parse_args()
 
 if args.prune_weight < 0:
@@ -209,7 +215,8 @@ if args.wgd_x2:
     logger.info("--wgd-x2 has no effect: the built-in model always treats WGD as x2.")
 fst = medicc.io.read_fst(user_fst=args.fst, 
                          no_wgd=args.no_wgd,
-                         total_copy_numbers=args.total_copy_numbers)
+                         total_copy_numbers=args.total_copy_numbers,
+                         max_cn=args.maxcn)
 
 if args.user_tree is not None:
     logger.info("Importing user tree.")

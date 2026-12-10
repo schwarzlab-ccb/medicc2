@@ -1,7 +1,10 @@
-"""Generate medicc/fstengine/src/chromosome_contents.hpp
+"""Generate medicc/fstengine/src/chromosome_constants_<MAX_CN>.hpp (one file per maximum copy number)
+
+    python tools/generate_chromosome_bound.py --max-cn 8
+    python tools/generate_chromosome_bound.py --max-cn 16
 
 The tables are boundary relaxations of the fstengine model A (D A)^k, k = 0, 1, 2,
-with A = L_LOH o G and the capped doubling D(c) = min(2c, 8). Each interval event
+with A = L_LOH o G and the uncapped doubling D(c) = 2c for c <= MAX_CN / 2 (no WGD above that). Each interval event
 contributes an opening and a closing boundary. Compatibility between boundaries
 is relaxed, each boundary is minimised independently, and the sum
 divided by two (rounds up) is an admissible lower bound on the event count.
@@ -10,13 +13,16 @@ gain is its non-resurrecting counterpart. WGD costs are added outside the tables
 
 usage: python tools/generate_chromosome_bound.py
 """
+import argparse
 import itertools
 from pathlib import Path
 
 import numpy as np
 
-OUTPUT = Path(__file__).resolve().parents[1] / "medicc" / "fstengine" / "src" / "chromosome_constants.hpp"
+SOURCES = Path(__file__).resolve().parents[1] / "medicc" / "fstengine" / "src"
 INF = 10000
+MAX_CN = 16          # set by --max-cn: 8 or 16 (FSTENGINE_MAX_CN of the engine build)
+N_CN = MAX_CN + 1
 
 
 def minplus(a, b):
@@ -34,13 +40,13 @@ def interval_l_loh(source, target):
     """Losses (L_LOH): each event takes away 1.0 is a floor: extra losses keep it at 0 (LOH)."""
     if target > source:
         return None
-    return (source - target, 8) if target == 0 else (source - target, source - target)
+    return (source - target, MAX_CN) if target == 0 else (source - target, source - target)
 
 
 def interval_g(source, target):
     """Gain (G): each event adds 1. A 0 is never gained and a gain never makes a 0."""
     if source == target == 0:
-        return 0, 8
+        return 0, MAX_CN
     if 0 < source <= target:
         return target - source, target - source
     return None
@@ -76,14 +82,14 @@ def primitive_g(states):
             out[i, j] = boundary_cost([interval_g(s, t) for s, t in zip(source, target)])
     return out
 
-# The table for the whole model. endpoint = True: states are one copy number 0..8 (9 states);
-# endpoint = False: states are pairs (left, right) of neighbours (81 states). capped = True: the
-# doubling is D(c) = min(2c, 8); capped = False: no doubling above 4 (main only uses capped = True).
+# The table for the whole model. endpoint = True: states are one copy number 0..MAX_CN (N_CN states);
+# endpoint = False: states are pairs (left, right) of neighbours (N_CN^2 states). capped = True: the
+# doubling is D(c) = min(2c, MAX_CN); capped = False: no doubling above MAX_CN / 2 (main uses capped = False).
 def tables(endpoint, capped):
     if endpoint:
-        states = list(itertools.product(range(9), repeat=1)) # [(0.), (1.), ..., (8.)]
+        states = list(itertools.product(range(N_CN), repeat=1)) # [(0,), (1,), ..., (MAX_CN,)]
     else:
-        states = list(itertools.product(range(9), repeat=2)) # [(0,0), (0, 1), ..., (8,8)]
+        states = list(itertools.product(range(N_CN), repeat=2)) # [(0,0), (0, 1), ..., (MAX_CN,MAX_CN)]
 
     ids = {s: i for i, s in enumerate(states)}
     # A = L_LOH o G: first the losses, then the gains
@@ -91,8 +97,8 @@ def tables(endpoint, capped):
     # D: one WGD doubles every column, at no cost here (WGD costs are added outside the tables)
     d = np.full_like(a, INF)
     for i, source in enumerate(states):
-        if capped or max(source) <= 4:
-            target = tuple(min(8, 2*c) for c in source)
+        if capped or 2 * max(source) <= MAX_CN:
+            target = tuple(min(MAX_CN, 2*c) for c in source)
             d[i, ids[target]] = 0
     # One branch (parent -> child) with k WGDs: A, ADA, ADADA for k = 0, 1, 2.
     branches = [a]
@@ -101,24 +107,35 @@ def tables(endpoint, capped):
     # Two branches from a common ancestor z, one with ka WGDs to x and one with kb WGDs to y:
     #   minplus(bx.T, by)[x,y] = min over z of bx[z, x] + by[z, y]
     # 9 tables, index 3 * ka + kb
-    return np.stack([minplus(x.T, y) for x in branches for y in branches])
+    # Also the 3 one-branch tables themselves (rows: ancestor z, columns: x), for bounds that fix z.
+    return np.stack([minplus(x.T, y) for x in branches for y in branches]), np.stack(branches)
 
 
-# Write the tables as C++ constants: END[9][9*9] (one copy number) and EDGE[9][81*81]
-# (neighbour pairs); each row is one (ka, kb) table, flattened.
+# Write the tables as C++ constants: END[9][N_CN^2] (one copy number) and EDGE[9][N_CN^4]
+# (neighbour pairs); each row is one (ka, kb) table, flattened. END1[3][N_CN^2] and EDGE1[3][N_CN^4]
+# are the one-branch tables (k WGDs): row = the ancestor (z, or (previous z, z)), column = the
+# sample (x, or (previous x, x)). END/EDGE are their minimum over the ancestor.
 def main():
-    text = '// Generated by tools/generate_chromosome_bound.py.\n'
-    text += '// Capped D(c)=min(2*c,8); branch index 3*ka+kb. WGD costs excluded.\n'
+    global MAX_CN, N_CN
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--max-cn', type=int, choices=[8, 16], required=True, help='maximum copy number')
+    MAX_CN = parser.parse_args().max_cn
+    N_CN = MAX_CN + 1
+    output = SOURCES / f'chromosome_constants_{MAX_CN}.hpp'
+    text = f'// Generated by tools/generate_chromosome_bound.py --max-cn {MAX_CN}.\n'
+    text += f'// MAX_CN = {MAX_CN}. Uncapped D(c)=2*c for c<={MAX_CN // 2}; branch index 3*ka+kb. WGD costs excluded.\n'
     text += '#pragma once\nnamespace chromosome_bound {\n'
     for name, endpoint in [('END', True), ('EDGE', False)]:
-        table = tables(endpoint, True).reshape(9, -1)
-        assert 0 <= table.min() <= table.max() < 255
-        text += f'static constexpr unsigned char {name}[9][{table.shape[1]}] = {{\n'
-        text += ''.join(' {' + ','.join(map(str, row)) + '},\n' for row in table)
-        text += '};\n'
+        pair, one = tables(endpoint, False)
+        for suffix, table in (('', pair.reshape(9, -1)), ('1', one.reshape(3, -1))):
+            assert 0 <= table.min() and table[table < INF].max() < 255
+            table = np.minimum(table, 255)  # 255 = impossible
+            text += f'static constexpr unsigned char {name}{suffix}[{len(table)}][{table.shape[1]}] = {{\n'
+            text += ''.join(' {' + ','.join(map(str, row)) + '},\n' for row in table)
+            text += '};\n'
     text += '\n} // namespace chromosome_bound\n'
-    OUTPUT.write_text(text)
-    print(f'Wrote {OUTPUT}')
+    output.write_text(text)
+    print(f'Wrote {output}')
 
 if __name__ == '__main__':
     main()

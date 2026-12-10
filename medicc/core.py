@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 import logging
 import os
 import shutil
@@ -212,11 +213,12 @@ def _check_fstengine_options(input_df, model_config, prune_weight, no_wgd, total
                           "progress). Use prune_weight=0.")
     if (total_cn or model_config.total_copy_numbers) and len(input_df.columns) != 1:
         raise MEDICCError("Total copy numbers require exactly one copy-number column.")
-    if not set(np.unique(input_df.values)) <= set('012345678'):
-        raise MEDICCError("The built-in model requires integer copy numbers from 0 to 8.")
+    max_cn = model_config.max_cn
+    if not set(np.unique(input_df.values.astype(str))) <= {str(c) for c in range(max_cn + 1)}:
+        raise MEDICCError(f"The built-in model (maximum copy number {max_cn}) requires integer copy "
+                          f"numbers from 0 to {max_cn}.")
     if no_wgd and not model_config.no_wgd:
-        model_config = fstengine.ModelConfig(total_copy_numbers=model_config.total_copy_numbers,
-                                             no_wgd=True)
+        model_config = dataclasses.replace(model_config, no_wgd=True)
     return model_config
 
 
@@ -231,13 +233,13 @@ def create_cn_str_dict(input_data, separator="X"):
         logger.info('Creating copy-number strings for pd.DataFrame with the following data columns: {}.'.format(
             input_data.columns.values))
         def aggregate_copy_number_profile(cnp):
-            return separator.join([separator.join(["".join(x.astype('str'))
+            return separator.join([separator.join([tools.cn_symbols(x)
                                                    for _, x in cnp[allele].groupby('chrom', observed=False)]) for allele in cnp.columns])
 
     elif isinstance(input_data, pd.Series):
         logger.info('Creating copy-number strings for pd.Series with the name {}.'.format(input_data.name))
         def aggregate_copy_number_profile(cnp):
-            return separator.join(["".join(x.astype('str')) for _, x in cnp.groupby('chrom', observed=False)])
+            return separator.join([tools.cn_symbols(x) for _, x in cnp.groupby('chrom', observed=False)])
 
     else:
         raise MEDICCError("Input to function create_standard_fsa_dict_from_data has to be either "
@@ -368,7 +370,7 @@ def create_df_from_cn_str_dict(input_df: pd.DataFrame, cn_str_dict, separator: s
                                                                                                     nr_alleles))
         nr_chroms = int(len(cns) // nr_alleles)
         for i, allele in enumerate(alleles):
-            cn = list(''.join(cns[(i*nr_chroms):((i+1)*nr_chroms)]))
+            cn = tools.cn_values(''.join(cns[(i*nr_chroms):((i+1)*nr_chroms)]))
             internal_cns[(allele, node)] = cn
 
     if len(internal_cns) == 0:  # e.g. a single tumour sample: no internal nodes
@@ -408,8 +410,8 @@ def create_df_from_phasing_fsa(input_df: pd.DataFrame, fsas, separator: str = 'X
         if len(cns_a) != len(cns_b):
             raise MEDICCError(f"length of alleles is not the same for sample {sample}.")
 
-        output_df.loc[sample, alleles[0]] = list(''.join(cns_a))
-        output_df.loc[sample, alleles[1]] = list(''.join(cns_b))
+        output_df.loc[sample, alleles[0]] = tools.cn_values(''.join(cns_a))
+        output_df.loc[sample, alleles[1]] = tools.cn_values(''.join(cns_b))
 
     # output_df = output_df.stack('sample_id')
     # output_df = output_df.reorder_levels(['sample_id', 'chrom', 'start', 'end']).sort_index()

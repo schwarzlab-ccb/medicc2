@@ -30,22 +30,24 @@ from medicc.fstengine.shortening import pair, prepare
 ROOT = pathlib.Path(__file__).parent.parent.absolute()
 DATA = pathlib.Path(__file__).parent / 'test_data'
 INF = 100000000
-MAX_CN = 8
+MAX_CN = medicc.tools.MAX_CN  # 16
+CN = medicc.tools.CN_SYMBOLS   # one symbol per copy number: 0-9, a-g
+h2i, i2h = medicc.tools.hex2int, medicc.tools.int2hex
 MAX_WGDS = 2
 
 
 # --- independent OpenFST oracle ------------------------------------------------------------
 
-def _doubling(sym):
-    """Mandatory capped WGD: c -> min(2c, 8), X -> X, cost 1 once per genome."""
+def _doubling(sym, max_cn=MAX_CN):
+    """Mandatory uncapped WGD: c -> 2c for c <= MAX_CN / 2 (no arc above), X -> X, cost 1 once per genome."""
     f = fstlib.Fst()
     f.set_input_symbols(sym)
     f.set_output_symbols(sym)
     first, rest = f.add_state(), f.add_state()
     f.set_start(first)
     f.set_final(rest, 0)
-    for c in [str(i) for i in range(MAX_CN + 1)] + ['X']:
-        d = c if c == 'X' else str(min(2 * int(c), MAX_CN))
+    for c in [i2h(i) for i in range(max_cn // 2 + 1)] + ['X']:
+        d = c if c == 'X' else i2h(2 * h2i(c))
         f.add_arc(first, (c, d, 1, rest))
         f.add_arc(rest, (c, d, 0, rest))
     return f
@@ -90,12 +92,12 @@ class FstOracle:
     union of the chains keeps the minimum cost of every word (the "+" of P).
     """
 
-    def __init__(self, wgds=MAX_WGDS):
-        self.sym = medicc.create_symbol_table(MAX_CN, 'X')
+    def __init__(self, wgds=MAX_WGDS, max_cn=MAX_CN):
+        self.sym = medicc.create_symbol_table(max_cn, 'X')
         parts = medicc.create_copynumber_fst(symbol_table=self.sym, sep='X', enable_wgd=False,
                                              output_all=True)
         a = [parts['L_LOH'], parts['G']]
-        self.chains = [a + [_doubling(self.sym), *a] * k for k in range(wgds + 1)]
+        self.chains = [a + [_doubling(self.sym, max_cn), *a] * k for k in range(wgds + 1)]
 
     def language(self, words):
         return _union([fstlib.factory.from_string(w, final_weight=c, isymbols=self.sym,
@@ -142,7 +144,7 @@ def two_bin_oracle():
 def a_only_oracle():
     """Directed and undirected two-bin distances of A = L_LOH o G, computed by a literal
     DP over the primitives in objects/ancestral_parts.txt (no fstengine composition)."""
-    words = [f"{a}{b}" for a in range(9) for b in range(9)]
+    words = [a + b for a in CN for b in CN]
     tokens = iter(pathlib.Path(PARTS_FILE).read_text().split())
     relations = {}
     for name in tokens:
@@ -162,7 +164,7 @@ def a_only_oracle():
                 costs[start] = 0
                 for a, b in zip(left, right):
                     step = np.full(n, np.inf)
-                    for source, cost, target in by_labels.get((int(a), int(b)), []):
+                    for source, cost, target in by_labels.get((h2i(a), h2i(b)), []):
                         step[target] = min(step[target], costs[source] + cost)
                     costs = step
                 matrix[i, j] = min(costs + finals)
@@ -172,13 +174,13 @@ def a_only_oracle():
     return words, directed, undirected
 
 
-def random_layout_pairs(n, seed, chromosomes=(1, 3), bins=(1, 3)):
+def random_layout_pairs(n, seed, chromosomes=(1, 3), bins=(1, 3), max_cn=MAX_CN):
     """n random profile pairs with a shared chromosome layout."""
     rng = random.Random(seed)
     pairs = []
     for _ in range(n):
         layout = [rng.randint(*bins) for _ in range(rng.randint(*chromosomes))]
-        word = lambda: 'X'.join(''.join(rng.choice('012345678') for _ in range(k)) for k in layout)
+        word = lambda: 'X'.join(''.join(rng.choice(CN[:max_cn + 1]) for _ in range(k)) for k in layout)
         pairs.append((word(), word()))
     return pairs
 
@@ -191,7 +193,7 @@ def branch_frame(parent, child, column='cn'):
     for name, text in (('diploid', parent), ('sample', child)):
         for c, word in enumerate(text.split('X'), 1):
             for i, value in enumerate(word):
-                rows.append((name, 'chr' + str(c), i * 10, i * 10 + 10, value))
+                rows.append((name, 'chr' + str(c), i * 10, i * 10 + 10, str(h2i(value))))
     df = pd.DataFrame(rows, columns=['sample_id', 'chrom', 'start', 'end', column])
     df['chrom'] = medicc.tools.format_chromosomes(df['chrom'])
     return df.set_index(['sample_id', 'chrom', 'start', 'end']).sort_index()
@@ -207,7 +209,8 @@ def replay(frame, events, parent, child, column="cn"):
     current = frame.loc[parent, column].astype(int).copy()
     for event in events.reset_index().sort_values('event_order').itertuples():
         if event.type == 'wgd':
-            current = np.minimum(2 * current, MAX_CN)
+            assert current.max() <= MAX_CN // 2  # uncapped WGD: nothing above MAX_CN / 2
+            current = 2 * current
             continue
         chrom = current.index.get_level_values('chrom') == event.chrom
         start = current.index.get_level_values('start') >= event.start
@@ -232,13 +235,13 @@ def test_model_parts_file_is_well_formed():
         [float(next(tokens)) for _ in range(states)]
         for _ in range(count):
             s, i, o, w, t = (int(next(tokens)) for _ in range(5))
-            assert 0 <= s < states and 0 <= t < states and 0 <= i <= 9 and 0 <= o <= 9 and w >= 0
+            assert 0 <= s < states and 0 <= t < states and 0 <= i <= MAX_CN + 1 and 0 <= o <= MAX_CN + 1 and w >= 0
     assert {'L_LOH', 'G', 'A', 'AD'} <= seen
 
 
 def test_frozen_two_bin_answers_are_consistent(two_bin_oracle):
     words, directed, undirected = two_bin_oracle
-    assert set(words) == {f"{a}{b}" for a in range(9) for b in range(9)}
+    assert set(words) == {a + b for a in CN for b in CN}
     assert np.array_equal(undirected, undirected.T)
     assert np.all(np.diag(directed) == 0)
     assert np.isinf(directed[words.index('00'), words.index('11')])  # no gain from 0
@@ -307,7 +310,7 @@ def test_shortening_keeps_scores():
 def test_invalid_input_is_rejected():
     model = Model()
     with pytest.raises(ValueError, match='copy numbers'):
-        model.score('19', '11')
+        model.score('1h', '11')
     with pytest.raises(ValueError, match='layouts'):
         model.score('1X1', '11X')
     with pytest.raises(TypeError):
@@ -333,15 +336,94 @@ def test_join_keeps_every_optimal_ancestor(oracle):
                 message.close()
 
 
+# --- maximum copy number 8 (ModelConfig(max_cn=8): its own engine library and model file) -----
+
+@pytest.fixture(scope='module')
+def oracle8():
+    return FstOracle(max_cn=8)
+
+
+def test_max_cn_is_8_or_16():
+    assert ModelConfig().max_cn == 16
+    for bad in (4, 9, 32, True, '8'):
+        with pytest.raises(ValueError, match='max_cn'):
+            ModelConfig(max_cn=bad)
+    with Model(ModelConfig(max_cn=8)) as model:
+        assert model.score('8', '8') == 0
+        with pytest.raises(ValueError, match='copy numbers 0..8'):
+            model.score('9', '1')
+    assert medicc.io.read_fst(max_cn=8) == ModelConfig(max_cn=8)
+
+
+def test_max_cn_8_two_bin_scores_match_fst_oracle(oracle8):
+    words = [a + b for a in CN[:9] for b in CN[:9]]
+    children = {w: oracle8._push(oracle8.language({w: 0}), False) for w in words}
+    ancestors = {w: oracle8._push(oracle8.language({w: 0}), True) for w in words}
+    single = {w: oracle8.language({w: 0}) for w in words}
+    with Model(ModelConfig(max_cn=8)) as model:
+        for x in words:
+            for y in words:
+                assert model.score(x, y, directed=True) == _total(children[x] * single[y]), (x, y)
+                if x <= y:
+                    assert model.score(x, y) == model.score(y, x) == _total(ancestors[x] * ancestors[y]), (x, y)
+
+
+def test_max_cn_8_random_scores_and_ancestors_match_fst_oracle(oracle8):
+    with Model(ModelConfig(max_cn=8)) as model:
+        for x, y in random_layout_pairs(150, seed=11, max_cn=8):
+            assert model.score(x, y, directed=True) == oracle8.directed(x, y), (x, y)
+            assert model.score(x, y) == oracle8.kernel(x, y), (x, y)
+        for x, y in random_layout_pairs(25, seed=7, chromosomes=(1, 2), bins=(1, 2), max_cn=8):
+            best = oracle8.optimum(x, y)
+            if not best:
+                continue
+            left, right = model.string(x), model.string(y)
+            joined = model.join(left, right)
+            for z, cost in best.items():
+                assert model.resolve(z, joined) == (z, cost), (x, y, z)
+            for message in (joined, left, right):
+                message.close()
+
+
+def test_max_cn_8_and_16_are_different_models():
+    # A WGD needs every copy number <= max_cn / 2: 8 can be doubled only in the 16 model, and the
+    # 16 model can pass through copy numbers above 8 on the way between two profiles capped at 8.
+    with Model(ModelConfig(max_cn=8)) as eight, Model() as sixteen:
+        assert eight.branch_score('4X4', '8X8') == sixteen.branch_score('4X4', '8X8') == (1, 1)
+        assert sixteen.branch_score('8X8', 'gXg') == (1, 1)
+        for directed in (True, False):
+            assert eight.score('1X1X474', '5X6X783', directed=directed) == 10
+            assert sixteen.score('1X1X474', '5X6X783', directed=directed) == 9
+        # the 8 model only removes histories: it never scores below the 16 model
+        for x, y in random_layout_pairs(200, seed=17, max_cn=8):
+            assert eight.score(x, y) >= sixteen.score(x, y), (x, y)
+
+
+def test_max_cn_8_main_and_events():
+    frame = medicc.io.read_and_parse_input_data(DATA / 'meso5.tsv', maxcn=8)
+    tree = medicc.io.import_tree(DATA / 'meso5.new')
+    _, _, _, final_tree, output_df, events = medicc.main(
+        frame, medicc.io.read_fst(max_cn=8), input_tree=tree, reconstruct_events=True)
+    assert output_df.astype(int).max().max() <= 8
+    assert len(events) == final_tree.total_branch_length()
+    with pytest.raises(medicc.core.MEDICCError, match='from 0 to 8'):
+        medicc.main(medicc.io.read_and_parse_input_data(DATA / 'meso5.tsv').replace('1', '9'),
+                    medicc.io.read_fst(max_cn=8), input_tree=tree)
+
+
 # --- branch scores and WGD counts -----------------------------------------------------------
 
 def test_branch_scores_match_fixed_count_oracle(a_only_oracle):
     words, no_wgd, _ = a_only_oracle
-    doubled = [words.index(''.join(str(min(8, 2 * int(c))) for c in word)) for word in words]
+    # Uncapped WGD: a word can be doubled only if every copy number is <= MAX_CN / 2.
+    can_double = np.array([all(h2i(c) <= MAX_CN // 2 for c in word) for word in words])
+    doubled = [words.index(''.join(i2h(2 * h2i(c)) for c in word)) if ok else 0
+               for word, ok in zip(words, can_double)]
+    after_wgd = np.where(can_double[:, None], no_wgd[doubled], np.inf)
     # Extend each exact-k history by one WGD and one more loss/gain pass.
     costs = [no_wgd]
     for _ in range(MAX_WGDS):
-        costs.append(1 + np.min(costs[-1][:, :, None] + no_wgd[doubled][None, :, :], axis=1))
+        costs.append(1 + np.min(costs[-1][:, :, None] + after_wgd[None, :, :], axis=1))
     best = np.min(costs, axis=0)
     fewest = np.argmin(costs, axis=0)
     with Model() as model:
@@ -355,7 +437,7 @@ def test_branch_scores_match_fixed_count_oracle(a_only_oracle):
     ('1', '2', (1, 0)),            # a gain ties a doubling: the fewest WGDs win
     ('1X1', '2X2', (1, 1)),
     ('2X2', '8X8', (2, 2)),
-    ('3537', '8255', (8, 1)),
+    ('3537', '8255', (11, 1)),
     ('101', '000', (1, 0)),        # one loss spans the zero
     ('0', '1', (math.inf, None)),
 ])
@@ -421,8 +503,8 @@ def test_history_rejects_inconsistent_branch_scores():
 
 def test_events_replay_and_count_equals_branch_length():
     pairs = [('13', '47'), ('213', '000'), ('101', '202'), ('2X2X2X2', '8X8X8X8'), ('0X11', '0X11')]
-    pairs += [(''.join(random.Random(i).choice('12345678') for _ in range(3)),
-               ''.join(random.Random(-i).choice('012345678') for _ in range(3))) for i in range(25)]
+    pairs += [(''.join(random.Random(i).choice(CN[1:]) for _ in range(3)),
+               ''.join(random.Random(-i).choice(CN) for _ in range(3))) for i in range(25)]
     for config in (ModelConfig(), ModelConfig(no_wgd=True)):
         with Model(config) as model:
             scored = [(p, c, *model.branch_score(p, c)) for p, c in pairs]

@@ -8,12 +8,18 @@ import importlib.machinery
 import os
 from dataclasses import dataclass
 
-# medicc/objects/ancestral_parts.txt, next to this package
-PARTS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                          'objects', 'ancestral_parts.txt')
-SYMBOLS = set('012345678X')
+# The maximum copy numbers the engine is built for: one library (_fstengine<max_cn>*.so) and one
+# model file (medicc/objects, next to this package) each
+OBJECTS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'objects')
+PARTS_FILES = {8: os.path.join(OBJECTS, 'ancestral_parts_8.txt'),
+               16: os.path.join(OBJECTS, 'ancestral_parts.txt')}
+MAX_CNS = tuple(PARTS_FILES)
+PARTS_FILE = PARTS_FILES[16]
+DEFAULT_MAX_CN = 16
+# Copy numbers as one character each (medicc.tools.CN_SYMBOLS: 0-9, a-g), chromosomes separated by X
+SYMBOLS = {max_cn: set('0123456789abcdefg'[:max_cn + 1] + 'X') for max_cn in MAX_CNS}
 
-_library = None
+_libraries = {}
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -21,27 +27,32 @@ class ModelConfig:
 
     ''no_wgd'' restricts the model to A (losses followed by gains, no WGD).
     ''total_copy_numbers'' only states the data mode; the model is the same
+    ''max_cn'' is the maximum copy number, 8 or 16: copy numbers go from 0 to max_cn and a WGD
+    doubles copy numbers up to max_cn / 2 (no WGD while any copy number is above that). The two
+    values are different models: 8 is faster, but not the 16 model on data capped at 8.
     """
     total_copy_numbers: bool = False
     no_wgd: bool = False
+    max_cn: int = DEFAULT_MAX_CN
 
     def __post_init__(self):
         for name in ('total_copy_numbers', 'no_wgd'):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
+        if isinstance(self.max_cn, bool) or self.max_cn not in MAX_CNS:
+            raise ValueError(f"max_cn must be one of {', '.join(map(str, MAX_CNS))}.")
 
-def library():
-    """Load _fstengine*.so (next to this file) once per process and declare the C signatures."""
-    global _library
-    if _library is not None:
-        return _library
+def library(max_cn=DEFAULT_MAX_CN):
+    """Load _fstengine<max_cn>*.so (next to this file) once per process and declare the C signatures."""
+    if max_cn in _libraries:
+        return _libraries[max_cn]
     directory = os.path.dirname(os.path.realpath(__file__))
-    # setup.py names it e.g. _fstengine.cpython-312-x86_64-linux-gnu.so; the hand build _fstengine.so
-    paths = [os.path.join(directory, '_fstengine' + suffix)
+    # setup.py names it e.g. _fstengine16.cpython-312-x86_64-linux-gnu.so; a hand build _fstengine16.so
+    paths = [os.path.join(directory, f'_fstengine{max_cn}' + suffix)
              for suffix in importlib.machinery.EXTENSION_SUFFIXES]
     paths = [path for path in paths if os.path.isfile(path)]
     if not paths:
-        raise RuntimeError("The fstengine is not built. "
+        raise RuntimeError(f"The fstengine for maximum copy number {max_cn} is not built. "
                            "Run 'python setup.py build_ext --inplace' or reinstall MEDICC2.")
     lib = ctypes.CDLL(paths[0])
     # Without these declarations ctypes assumes every argument and result is a C int:
@@ -69,7 +80,7 @@ def library():
         function = getattr(lib, name)
         function.restype = result
         function.argtypes = arguments
-    _library = lib
+    _libraries[max_cn] = lib
     return lib
 
 class Message:
@@ -109,8 +120,8 @@ class Model:
         if not isinstance(self.config, ModelConfig):
             raise TypeError("config must be a medicc.fstengine.ModelConfig.")
         self.handle = None
-        self.lib = library()
-        self.handle = self.lib.fstengine_load(PARTS_FILE.encode(), self.config.no_wgd)
+        self.lib = library(self.config.max_cn)
+        self.handle = self.lib.fstengine_load(PARTS_FILES[self.config.max_cn].encode(), self.config.no_wgd)
         if not self.handle:
             raise RuntimeError(self.lib.am_error().decode())
 
@@ -118,10 +129,10 @@ class Model:
         if not self.handle:
             raise ValueError("Closed model.")
 
-    @staticmethod
-    def check_profile(profile):
-        if not isinstance(profile, str) or not set(profile) <= SYMBOLS:
-            raise ValueError("Expected a string of copy numbers 0..8 and separators X.")
+    def check_profile(self, profile):
+        if not isinstance(profile, str) or not set(profile) <= SYMBOLS[self.config.max_cn]:
+            raise ValueError(f"Expected a string of copy numbers 0..{self.config.max_cn} "
+                             "(one symbol each: 0-9, a-g) and separators X.")
 
     def check_message(self, message):
         if not isinstance(message, Message):

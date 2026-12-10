@@ -11,6 +11,7 @@
 // alone; the languages are concatenated back. The WGD choice is never made per piece: one (k, j)
 // for the whole genome, charged once.
 
+#include <array>
 #include <cmath>
 #include <memory>
 #include <numeric>
@@ -27,6 +28,7 @@
 #include "astar.hpp"
 #include "search.hpp"
 #include "bounds.hpp"
+#include "chain_search.hpp"
 
 
 
@@ -90,6 +92,10 @@ static Message join(Model &m, const Message &l, const Message &r) {
 
     Vec combined; // union of the languages of every (k, j) that ties the best cost
     auto [branches, best] = branch_order(m, bounds, false);
+    // A o piece per chromosome: left with A / A_even, right with A / A_even; built when first used
+    std::array<std::vector<std::shared_ptr<const chain::Base>>, 4> bases;
+    for (auto &list : bases)
+        list.resize(parts.size());
     for (auto [lower, branch]: branches) {
         if (lower > best)
             continue;
@@ -97,6 +103,7 @@ static Message join(Model &m, const Message &l, const Message &r) {
         double total = k + j, remaining = lower - total;
         std::vector<Vec> chromosomes(parts.size());
         bool feasible = true;
+        auto &ls = bases[k > 0], &rs = bases[2 + (j > 0)];
         for (int i: order) {
             remaining -= bounds[i].lower[branch];
             if (total + bounds[i].lower[branch] + remaining > best) {
@@ -106,13 +113,23 @@ static Message join(Model &m, const Message &l, const Message &r) {
             double room = best - total - remaining;
             // Every chromosome costs >= 0, so this one may use at most best - total
             // search() keeps states equal to the cap, so ties survive
-            auto graph = make_graph(m, parts[i].first, parts[i].second, k, j, false);
-            auto result = search(*graph, room, true);
+            if (!ls[i])
+                ls[i] = chain::base(m, parts[i].first, k > 0);
+            if (!rs[i])
+                rs[i] = chain::base(m, parts[i].second, j > 0);
+            auto result = chain::search(m, ls[i].get(), *rs[i], k, j, nullptr, room, true, true);
+            if (!result.supported) { // never for profiles of one layout: the delayed OpenFST graph
+                auto graph = make_graph(m, parts[i].first, parts[i].second, k, j, false);
+                auto old = search(*graph, room, true);
+                result.cost = old.cost;
+                result.tight = std::move(old.tight);
+            }
             if (!std::isfinite(result.cost)) {
                 feasible = false;
                 break;
             }
             total += result.cost;
+            fst::Project(&result.tight, fst::ProjectType::INPUT);
             chromosomes[i] = canonical(std::move(result.tight));
         }
         if (!feasible)
@@ -143,6 +160,10 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
     std::string bestword;
     bool found = false;
     auto [branches, best] = branch_order(m, bounds, true);
+    // A o piece (index 0) and A_even o piece (index 1) of the child, per chromosome
+    std::array<std::vector<std::shared_ptr<const chain::Base>>, 2> bases;
+    for (auto &list : bases)
+        list.resize(parts.size());
 
     for (auto [lower, branch] : branches) {
         if (lower > best || (found && lower == best))
@@ -157,8 +178,18 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
                 feasible = false;
                 break;
             }
-            auto graph = make_graph(m, parts[i].first, parts[i].second, 0, branch, true);
-            auto result = search(*graph, best - total - remaining, true);
+            const std::string piece = choose(parts[i].first.fst).first;
+            auto &child = bases[branch > 0][i];
+            if (!child)
+                child = chain::base(m, parts[i].second, branch > 0);
+            auto result = chain::search(m, nullptr, *child, 0, branch, &piece,
+                                        best - total - remaining, false, true);
+            if (!result.supported) {
+                auto graph = make_graph(m, parts[i].first, parts[i].second, 0, branch, true);
+                auto old = search(*graph, best - total - remaining, true);
+                result.cost = old.cost;
+                result.tight = std::move(old.tight);
+            }
             if (!std::isfinite(result.cost)) {
                 feasible = false;
                 break;

@@ -40,7 +40,7 @@ After installing MEDICC2, you can use MEDICC2 functions in python scripts (throu
 Logging settings can be changed using the `medicc/logging_conf.yaml` file with the standard python logging syntax.
 
 ## Model
-The built-in model (`medicc/fstengine`, a C++ engine on top of OpenFST) explains the copy-number changes along a branch by losses (including loss of heterozygosity) followed by gains, around up to two whole-genome doublings (WGDs). Every loss or gain of a contiguous segment within a chromosome and every WGD costs 1. A WGD doubles every copy number, capped at 8. Allele-specific and total copy numbers use the same model, `--no-wgd` removes the WGDs, and ancestors are reconstructed without pruning. An alternative FST from MEDICC2 1.x (`medicc/objects/*.fst`) can be used with `--fst`.
+The built-in model (`medicc/fstengine`, a C++ engine on top of OpenFST) explains the copy-number changes along a branch by losses (including loss of heterozygosity) followed by gains, around up to two whole-genome doublings (WGDs). Every loss or gain of a contiguous segment within a chromosome and every WGD costs 1. Copy numbers go from 0 to the maximum copy number, 16 by default or 8 (`--maxcn`). A WGD doubles every copy number; it is only possible while every copy number is at most half the maximum (8, or 4 with `--maxcn 8`; the WGD is not capped). `--maxcn 8` is faster, but it is a different model, not the default one on input capped at 8. Allele-specific and total copy numbers use the same model, `--no-wgd` removes the WGDs, and ancestors are reconstructed without pruning. An alternative FST from MEDICC2 1.x (`medicc/objects/*.fst`) can be used with `--fst`.
 
 ## Command line Flags
 
@@ -74,7 +74,7 @@ The built-in model (`medicc/fstengine`, a C++ engine on top of OpenFST) explains
 * `-v`, `--verbose`: Enable verbose output. Default: False
 * `-vv`, `--debug`: Enable more verbose output. Default: False
 * `--silent`: Hide all output. Default: False
-* `--maxcn`: Expert option: maximum CN at which the input is capped. Does not change the model. The maximum possible value is 8. Default: 8
+* `--maxcn`: Expert option: maximum copy number, 8 or 16. The input is capped at it and the built-in model is the one for copy numbers 0 to `maxcn` (a WGD doubles copy numbers up to `maxcn` / 2). 8 is faster. Does not change a custom `--fst`. Default: 16
 * `--prune-weight`: Expert option: prune weight in ancestor reconstruction (only with `--fst`). Values >0 might result in more accurate ancestors but will require more time and memory. Default: 0
 * `--fst`: Expert option: path to a custom FST (e.g. one of the FSTs in `medicc/objects`). It replaces the built-in model; `--events` is not available with it. Default: None
 * `--fst-chr-separator`: Expert option: character used to separate chromosomes in the FST. Default: 'X'

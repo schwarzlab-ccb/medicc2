@@ -4,7 +4,7 @@ import os
 import numpy as np
 import pandas as pd
 
-from medicc import fstengine, io
+from medicc import fstengine, io, tools
 
 # prepare logger 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
                 branch_events = []
                 for stage_nr, stage in enumerate(stages):
                     if stage['type'] == 'wgd':
-                        doubled = ''.join(c if c == 'X' else str(min(8, 2 * int(c)))
+                        doubled = ''.join(c if c == 'X' else tools.int2hex(2 * tools.hex2int(c))
                                           for c in stage['before'])
                         if doubled != stage['after']:
                             raise MEDICCEventReconstructionError("Invalid WGD in fstengine history.")
@@ -103,8 +103,8 @@ def _fstengine_stage_events(cur_df, sample_id, allele, coords, before, after, ev
                          nr_previous):
     """Split one loss or gain stage of one chromosome into unit interval events and mark the
     affected bins in cur_df. Returns the event rows (EVENT_COLUMNS, event_order, stage)."""
-    before = np.array(list(before), dtype=int)
-    after = np.array(list(after), dtype=int)
+    before = np.array([tools.hex2int(c) for c in before], dtype=int)
+    after = np.array([tools.hex2int(c) for c in after], dtype=int)
     current = before.copy()
     rows = []
     for first, end in _unit_intervals(before, after, event_type):

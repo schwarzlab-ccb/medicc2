@@ -8,46 +8,31 @@
 #include "types.hpp"
 #include "fst_operations.hpp"
 #include "astar.hpp" // make_graph
-#include "pair_filter.hpp" // make_pair_graph
 #include "search.hpp"
 #include "messages.hpp"
 #include "bounds.hpp"
+#include "chain_search.hpp"
 
 // Scalar scores: score() is join()/resolve() on two single profiles, keeping only the cost.
 //   directed = true : T(x, y), x is the parent (one edge, j WGDs; k is not used).
 //   directed = false: K(x, y) = min_z T(z, x) + T(z, y) (two edges, k and j WGDs).
 // One (k, j) for the whole genome; each WGD costs 1, charged once.
 
-static double greedy_pair(const PairGraph &graph) {
-    // Keep active_g unset: greedy prefixes are not necessarily shortest paths
-    double cost = 0;
-    for (int s = graph.exact->Start(); s >= 0;) {
-        double final = graph.exact->Final(s).Value();
-        if (std::isfinite(final))
-            return cost + final <= graph.budget->cap ? cost + final : infinity;
-        double best = infinity, weight = 0;
-        int next = -1;
-        for (fst::ArcIterator<Fst> it(*graph.exact, s); !it.Done(); it.Next()) {
-            const auto &a = it.Value();
-            double value = a.weight.Value() + (*graph.heuristic)(a.nextstate);
-            if (value < best) {
-                best = value;
-                weight = a.weight.Value();
-                next = a.nextstate;
-            }
-        }
-        if (next < 0 || cost + best > graph.budget->cap)
-            return infinity;
-        cost += weight;
-        s = next;
-    }
-    return infinity;
+// A o word (A_even o word below a doubling), cached per word (Model::suffix_cache)
+static std::shared_ptr<const chain::Base> word_base(Model &m, const std::string &word, bool even) {
+    std::string key = (even ? "E" : "A") + word;
+    auto found = m.suffix_cache.find(key);
+    if (found != m.suffix_cache.end())
+        return found->second;
+    auto made = chain::base(m, Message{linear(word), 0, int(word.size())}, even);
+    m.suffix_cache.emplace(key, made);
+    return made;
 }
 
 // The score with the WGD choice FIXED: one chromosome piece, exactly k (left) and j (right) WGDs.
 // Returns the exact cost without the WGD charge, or infinity if it costs more than cap (not cached then).
 // score() minimizes this over all (k, j) and adds k + j. Only score() calls it; never used by join/resolve.
-//   directed = false: K(x, y), pair graph + A*    directed = true: T(x -> y), make_graph + Dijkstra
+//   directed = false: K(x, y)    directed = true: T(x -> y); both chain::search (chain_search.hpp)
 static double fixed(Model &m, const std::string &x, const std::string &y, int k, int j, bool directed, double cap) {
     // K is symmetric: always search in the order the cache key uses.
     if (!directed && (x > y || (x == y && k > j)))
@@ -56,22 +41,9 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     const auto known = m.chromosome_scores.find(key);
     if (known != m.chromosome_scores.end())
         return known->second;
-    double value;
-    if (!directed) {
-        // Pairs A* on the filtered pair graph (pair_filter.hpp). The filter reads the cap from graph.budget
-        // which search() lowers whenever it finds a cheaper answer
-        auto graph = make_pair_graph(m, x, y, k, j, cap);
-        double feasible = greedy_pair(graph);
-        cap = std::min(cap, feasible - 1);
-        graph.budget->cap = cap;
-        value = std::min(feasible,
-            search(*graph.exact, cap, false, graph.heuristic.get(), graph.budget.get()).cost);
-    } else {
-        Message a{linear(x), 0, int(x.size())}, b{linear(y), 0, int(y.size())};
-        auto graph = make_graph(m, a, b, k, j, directed);
-        value = search(*graph, cap, false).cost;
-
-    }
+    double value = directed
+        ? chain::search(m, nullptr, *word_base(m, y, j > 0), 0, j, &x, cap, false, false).cost
+        : chain::search(m, word_base(m, x, k > 0).get(), *word_base(m, y, j > 0), k, j, nullptr, cap, false, false).cost;
 
     if (std::isfinite(value))
         cache_score(m, key, value);

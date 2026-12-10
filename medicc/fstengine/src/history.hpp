@@ -8,7 +8,7 @@
 static fst::SymbolTable history_symbols() {
     fst::SymbolTable symbols("bin histories");
     symbols.AddSymbol("<eps>", 0);
-    for (int id = 1; id <= 10; ++id)
+    for (int id = 1; id <= X_LABEL; ++id)
         symbols.AddSymbol(std::string(1, symbol(id)), id);
     return symbols;
 }

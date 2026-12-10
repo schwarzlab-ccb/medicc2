@@ -39,11 +39,32 @@ def fsa_to_string(fsa):
     fsa_string = fstlib.tools.strings(fsa)['input'].values[0]
     return fsa_string
 
+# Maximum copy number of the built-in model (MAX_CN in medicc/fstengine/src/types.hpp).
+MAX_CN = 16
+# One character per copy number 0..MAX_CN: hex, extended by 'g' = 16, so every copy number of
+# a profile string is one character.
+CN_SYMBOLS = '0123456789abcdefg'
+
 def hex2int(x):
+    """Copy number of one symbol (0-9, a-g; 'g' = 16). Longer strings are read as hex."""
+    if len(x) == 1 and x.lower() in CN_SYMBOLS:
+        return CN_SYMBOLS.index(x.lower())
     return int(x, 16)
 
 def int2hex(x):
+    """Symbol of a copy number: 0-9, a-g for 0..16 (one character each); hex above."""
+    x = int(x)
+    if 0 <= x <= MAX_CN:
+        return CN_SYMBOLS[x]
     return hex(x)[2:]
+
+def cn_symbols(values):
+    """Profile string of copy numbers given as ints or decimal strings."""
+    return ''.join(int2hex(int(v)) for v in values)
+
+def cn_values(profile):
+    """Decimal copy-number strings of a profile string (the inverse of cn_symbols)."""
+    return [str(hex2int(c)) for c in profile]
 
 def format_chromosomes(ds):
     """ Expects pandas Series with chromosome names. 

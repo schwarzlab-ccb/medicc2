@@ -14,11 +14,11 @@ logger = logging.getLogger(__name__)
 
 
 def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv', separator='X',
-                              chrom_column='chrom', allele_columns=['cn_a', 'cn_b'], maxcn=8,
+                              chrom_column='chrom', allele_columns=['cn_a', 'cn_b'], maxcn=tools.MAX_CN,
                               total_copy_numbers=False):
     
-    if maxcn > 8:
-        raise MEDICCIOError("Maximum copy number must be <= 8.")
+    if maxcn > tools.MAX_CN:
+        raise MEDICCIOError(f"Maximum copy number must be <= {tools.MAX_CN}.")
 
     if len(allele_columns) == 1 and not total_copy_numbers:
         logger.warning('You have provided only one allele column but the --total-copy-numbers flag was not set.')
@@ -71,7 +71,7 @@ def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv',
     return input_df
 
 
-def read_fst(user_fst=None, no_wgd=False, total_copy_numbers=False):
+def read_fst(user_fst=None, no_wgd=False, total_copy_numbers=False, max_cn=16):
     """Select the copy-number model passed to medicc.main.
 
     Parameters
@@ -84,16 +84,19 @@ def read_fst(user_fst=None, no_wgd=False, total_copy_numbers=False):
     total_copy_numbers : bool
         Total copy-number data (one column, normal CN 2). The fstengine model is the same as for
         allele-specific data.
+    max_cn : int
+        Maximum copy number of the fstengine model, 8 or 16 (see medicc.fstengine.ModelConfig).
+        The input must be capped at it (read_and_parse_input_data(maxcn=...)).
 
     Returns
     -------
     medicc.fstengine.ModelConfig or fstlib.Fst
-        The fstengine model (losses incl. LOH and gains around up to two capped WGDs per branch)
+        The fstengine model (losses incl. LOH and gains around up to two WGDs per branch)
         or the custom FST.
     """
     if user_fst is not None:
         return fstlib.read(user_fst)
-    return medicc.fstengine.ModelConfig(total_copy_numbers=total_copy_numbers, no_wgd=no_wgd)
+    return medicc.fstengine.ModelConfig(total_copy_numbers=total_copy_numbers, no_wgd=no_wgd, max_cn=max_cn)
 
 
 
@@ -161,7 +164,7 @@ def filter_by_segment_length(input_df, filter_size):
     return input_df.loc[segment_length > float(filter_size)]
 
 
-def _read_tsv_as_dataframe(path, allele_columns=['cn_a','cn_b'], maxcn=8, chrom_column='chrom'):
+def _read_tsv_as_dataframe(path, allele_columns=['cn_a','cn_b'], maxcn=tools.MAX_CN, chrom_column='chrom'):
     logger.info(f"Reading TSV file {path}.")
     input_file = pd.read_csv(path, sep = "\t")
     input_file["sample_id"] = input_file["sample_id"].astype(str)
@@ -191,7 +194,7 @@ def _read_tsv_as_dataframe(path, allele_columns=['cn_a','cn_b'], maxcn=8, chrom_
     return input_file
 
 
-def _read_fasta_as_dataframe(infile: str, separator: str = 'X', allele_columns = ['cn_a','cn_b'], maxcn: int = 8):
+def _read_fasta_as_dataframe(infile: str, separator: str = 'X', allele_columns = ['cn_a','cn_b'], maxcn: int = tools.MAX_CN):
     """Reads FASTA descriptor file (old MEDICC input format) and reads the corresponding FASTA files to generate
     a data frame with the same format as the input TSV format. """
     logger.info(f"Reading FASTA dataset from description file {infile}.")

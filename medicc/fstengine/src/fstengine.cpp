@@ -1,5 +1,6 @@
 // fstengine: the C interface used by medicc/fstengine/model.py (ctypes)
-// The model is P = A + ADA + ADADA with A = L_LOH o G and the capped doubling D(c) = min(2c, 8);
+// The model is P = A + ADA + ADADA with A = L_LOH o G and the uncapped doubling D(c) = 2c, defined
+// only for c <= MAX_CN / 2 (no WGD while any copy number is above MAX_CN / 2);
 // each WGD costs 1. All headers are included here once: one translation unit, one OpenFST build.
 // C functions never throw (an exception must not cross into C / Python): on an error they store
 // the text in 'error' (thread_local, fst_operations.hpp) and return nullptr or -1; am_error()
@@ -13,7 +14,6 @@
 #include "types.hpp"
 #include "fst_operations.hpp"
 #include "astar.hpp"
-#include "pair_filter.hpp"
 #include "search.hpp"
 #include "messages.hpp"
 #include "scoring.hpp"
@@ -22,7 +22,7 @@
 
 // Read the model parts file. Blocks: "NAME n start narcs", one line of n final
 // weights (INF = not final), then narcs lines "source ilabel olabel weight target".
-// File labels are 0..8 and X = 9; the engine adds 1 because label 0 is epsilon in OpenFST.
+// File labels are 0..MAX_CN and X = MAX_CN + 1; the engine adds 1 because label 0 is epsilon in OpenFST.
 // Keep A and AD for scoring, and L_LOH and G for event histories.
 static Model load_model(const char *path) {
     std::ifstream in(path);
@@ -65,15 +65,23 @@ static Model load_model(const char *path) {
         throw std::runtime_error("Model file has no A or AD");
     if (m.loss.NumStates() == 0 || m.gain.NumStates() == 0)
         throw std::runtime_error("Model file has no L_LOH or G");
-    // One state accepts every capped doubling, including the separator.
+    // One state accepts every doubling c -> 2c (c <= MAX_CN / 2), including the separator.
+    // Copy numbers above MAX_CN / 2 have no arc: no WGD over them.
     const int state = m.doubling.AddState();
     m.doubling.SetStart(state);
     m.doubling.SetFinal(state, W::One());
-    for (int cn = 0; cn <= 8; ++cn)
-        m.doubling.AddArc(state, Arc(cn + 1, std::min(2 * cn, 8) + 1, W::One(), state));
+    for (int cn = 0; 2 * cn <= MAX_CN; ++cn)
+        m.doubling.AddArc(state, Arc(cn + 1, 2 * cn + 1, W::One(), state));
     m.doubling.AddArc(state, Arc(label('X'), label('X'), W::One(), state));
+    // The arcs of AD by state and input, for chain::search
+    m.ad_arcs.resize(m.ad.NumStates());
+    for (int q = 0; q < m.ad.NumStates(); ++q)
+        for (fst::ArcIterator<Vec> it(m.ad, q); !it.Done(); it.Next()) {
+            const auto &a = it.Value();
+            m.ad_arcs[q][a.ilabel - 1].push_back({a.olabel - 1, a.weight.Value(), a.nextstate});
+        }
     // a_even: the states of A, but only the arcs that read an even copy number or X
-    // (label = CN + 1, X = 10)
+    // (label = CN + 1, X = X_LABEL)
     for (int q = 0; q < m.a.NumStates(); ++q)
         m.a_even.AddState();
     m.a_even.SetStart(m.a.Start());
@@ -81,13 +89,16 @@ static Model load_model(const char *path) {
         m.a_even.SetFinal(q, m.a.Final(q));
         for (fst::ArcIterator<Vec> it(m.a, q); !it.Done(); it.Next()) {
             auto a = it.Value();
-            if (a.ilabel == 10 || (a.ilabel - 1) % 2 == 0)
+            if (a.ilabel == X_LABEL || (a.ilabel - 1) % 2 == 0)
                 m.a_even.AddArc(q, a);
         }
     }
     return m;
 }
 
+// The only exported symbols (setup.py compiles with -fvisibility=hidden): the libraries for
+// MAX_CN = 8 and 16 can be loaded into one process.
+#pragma GCC visibility push(default)
 extern "C" {
 const char *am_error() {
     return error.c_str();
@@ -194,7 +205,7 @@ const char *fstengine_history_from_score(void *p, const char *x, const char *y, 
     }
 }
 
-// After a matrix row: drop only the large per-string FSTs (suffix_cache). Keep the bounded exact scores.
+// After a matrix row: drop only the large per-string tables (suffix_cache). Keep the bounded exact scores.
 // The next row asks for many of the same chromosome pairs.
 void fstengine_finish_row(void *m) {
     static_cast<Model *>(m)->suffix_cache.clear();
@@ -208,3 +219,4 @@ void fstengine_clear(void *m) {
     model.score_key_bytes = 0;
 }
 }
+#pragma GCC visibility pop

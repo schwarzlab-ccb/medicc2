@@ -2,7 +2,7 @@
 
 It builds the deployed edge model literally:
 
-    P = A + ADA + ADADA,   A = L_LOH o G,   D: c -> min(2c, 8), X -> X (mandatory, cost 1)
+    P = A + ADA + ADADA,   A = L_LOH o G,   D: c -> 2c for c <= MAX_CN / 2, X -> X (mandatory, cost 1)
 
 i.e. one chain A (D A)^j per WGD count j = 0, 1, 2, and T(x, y) is the cheapest path
 through any of the chains. Each WGD costs 1 once per genome (the native engine adds k + j
@@ -25,7 +25,7 @@ import math
 import fstlib
 import medicc
 
-MAX_CN = 8
+MAX_CN = medicc.tools.MAX_CN  # 16; copy numbers are the symbols 0-9, a-g
 SEPARATOR = 'X'
 MAX_WGDS = 2
 
@@ -43,15 +43,15 @@ def get_parts():
 
 
 def doubling(sym, cost=0):
-    """Mandatory capped WGD: every symbol c -> min(2c, MAX_CN), X -> X, `cost` once per genome."""
+    """Mandatory uncapped WGD: c -> 2c for c <= MAX_CN / 2 (no arc above), X -> X, `cost` once per genome."""
     f = fstlib.Fst()
     f.set_input_symbols(sym)
     f.set_output_symbols(sym)
     first, rest = f.add_state(), f.add_state()
     f.set_start(first)
     f.set_final(rest, 0)
-    for c in [str(i) for i in range(MAX_CN + 1)] + [SEPARATOR]:
-        d = c if c == SEPARATOR else str(min(2 * int(c), MAX_CN))
+    for c in [medicc.tools.int2hex(i) for i in range(MAX_CN // 2 + 1)] + [SEPARATOR]:
+        d = c if c == SEPARATOR else medicc.tools.int2hex(2 * medicc.tools.hex2int(c))
         f.add_arc(first, (c, d, cost, rest))
         f.add_arc(rest, (c, d, 0, rest))
     return f

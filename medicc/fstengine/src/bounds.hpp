@@ -1,7 +1,7 @@
 #pragma once
 // Lower and upper bounds that order and prune the exact searches. Upper bounds
 // are concrete feasible histories (upper_bound_with_wgd); lower bounds relax the capped L_LOH
-// at segment boundaries (tables in chromosome_constants.hpp, made by tools/generate_chromosome_bound.py)
+// at segment boundaries; chain::search (chain_search.hpp) uses the same relaxation inside the search (tables in chromosome_constants.hpp, made by tools/generate_chromosome_bound.py)
 // Branches are the 3x3 combinations of WGD counts on the two sides of a join or pair score.
 
 #include <algorithm>
@@ -83,7 +83,7 @@ static double upper_bound_no_wgd(const std::string &source, const std::string &t
             pl = pg = 0;
             continue;
         }
-        int a = source[i] - '0', b = target[i] - '0';
+        int a = cn_of(source[i]), b = cn_of(target[i]);
         if (a == 0 && b > 0)
             return infinity;
         int loss = std::max(0, a - b), gain = std::max(0, b - a);
@@ -93,12 +93,20 @@ static double upper_bound_no_wgd(const std::string &source, const std::string &t
     }
     return total;
 }
-static std::string doubled(std::string word, int k) {
-    // Apply wgd operation to a word
-    for (char &c : word)
-        if (c != 'X')
-            c = '0' + std::min(8, (c - '0') * (1 << k));
-    return word;
+// A feasible history from source to target with exactly k WGDs (WGD costs excluded): lose down to
+// MAX_CN / 2^k where needed (only copy numbers <= MAX_CN / 2 can be doubled), double k times, then
+// losses and gains to the target.
+static double upper_bound_doubled(const std::string &source, int k, const std::string &target) {
+    if (k == 0)
+        return upper_bound_no_wgd(source, target);
+    std::string low = source, word = source;
+    for (size_t i = 0; i < source.size(); ++i)
+        if (source[i] != 'X') {
+            int cn = std::min(cn_of(source[i]), MAX_CN >> k);
+            low[i] = cn_char(cn);
+            word[i] = cn_char(cn << k);
+        }
+    return upper_bound_no_wgd(source, low) + upper_bound_no_wgd(word, target);
 }
 // The smallest copy number that is >= cn after k doublings: cn / 2 ^k, rounded up
 // Example: cn = 5, k = 1 -> 3, (1 * 2 < 5; 2 * 2 < 5; but 3 * 2 = 6 > 5), i.e.
@@ -110,33 +118,37 @@ static int smallest_before_doublings(int cn, int k) {
     return (cn + factor - 1) / factor; // integer division, rounded up
 }
 // The upper bound WITH WGDs
-// We try 9 common ancestor (11..1, 22..2, ... , 88..8 and an ancestor where every bin is smallest_before_doublings)
+// We try MAX_CN + 1 common ancestors (11..1, 22..2, ..., up to MAX_CN, and one where every bin is smallest_before_doublings)
 static double upper_bound_with_wgd(const std::string &x, const std::string &y, int k, int j, bool directed) {
     if (directed)
-        return upper_bound_no_wgd(doubled(x, j), y);
+        return upper_bound_doubled(x, j, y);
     if (x.size() != y.size())
         return infinity;
     double best = infinity;
     std::string ancestor = x;
-    //  11..1, 22..2, or 88..8
-    for (int c = 1; c <= 8; ++c) {
+    //  11..1, 22..2, ..., MAX_CN
+    for (int c = 1; c <= MAX_CN; ++c) {
         for (size_t i = 0; i < x.size(); ++i) {
             if ((x[i] == 'X') != (y[i] == 'X'))
                 return infinity;
-            ancestor[i] = x[i] == 'X' ? 'X' : char('0' + c);
+            ancestor[i] = x[i] == 'X' ? 'X' : cn_char(c);
         }
-        best = std::min(best, upper_bound_no_wgd(doubled(ancestor, k), x)
-            + upper_bound_no_wgd(doubled(ancestor, j), y));
+        best = std::min(best, upper_bound_doubled(ancestor, k, x) + upper_bound_doubled(ancestor, j, y));
     }
     // smallest before doublings function
     for (size_t i = 0; i < x.size(); ++i)
         if (x[i] != 'X') {
-            int smallest_before_doublings_x = smallest_before_doublings(x[i] - '0', k);
-            int smallest_before_doublings_y = smallest_before_doublings(y[i] - '0', j);
-            ancestor[i] = char('0' + std::max(smallest_before_doublings_x, smallest_before_doublings_y));
+            int smallest_before_doublings_x = smallest_before_doublings(cn_of(x[i]), k);
+            int smallest_before_doublings_y = smallest_before_doublings(cn_of(y[i]), j);
+            ancestor[i] = cn_char(std::max(smallest_before_doublings_x, smallest_before_doublings_y));
         }
-    return std::min(best, upper_bound_no_wgd(doubled(ancestor, k), x)
-        + upper_bound_no_wgd(doubled(ancestor, j), y));
+    return std::min(best, upper_bound_doubled(ancestor, k, x) + upper_bound_doubled(ancestor, j, y));
+}
+// EDGE index of two neighbouring column states (state = N_CN * x_cn + y_cn): row (previous x, x),
+// column (previous y, y) of the N_CN^2 x N_CN^2 table
+static int edge_index(int previous, int state) {
+    int u = state / N_CN, v = state % N_CN;
+    return (previous / N_CN * N_CN + u) * N_CN * N_CN + previous % N_CN * N_CN + v;
 }
 static double lower_bound_with_wgd(const std::string &x, const std::string &y, int branch) {
     // A single path through the boundary relaxation; no graph search needed
@@ -146,10 +158,10 @@ static double lower_bound_with_wgd(const std::string &x, const std::string &y, i
         return 0;
     int total = 0, previous = -1;
     for (size_t i = 0; i < x.size(); ++i) {
-        int u = x[i] - '0', v = y[i] - '0', state = 9 * u + v;
+        int u = cn_of(x[i]), v = cn_of(y[i]), state = N_CN * u + v;
         total += previous < 0
                     ? chromosome_bound::END[branch][state]
-                    : chromosome_bound::EDGE[branch][(previous / 9 * 9 + u) * 81 + previous % 9 * 9 + v];
+                    : chromosome_bound::EDGE[branch][edge_index(previous, state)];
         previous = state;
     }
     return (total + chromosome_bound::END[branch][previous] + 1) / 2;
@@ -165,8 +177,8 @@ static std::vector<int> column_masks(const Message &message) {
                 masks[d] |= 1 << (it.Value().ilabel - 1);
     return masks;
 }
-constexpr int X_BIT = 1 << 9; // bit 9: the column can be X
-constexpr int CN_BITS = X_BIT - 1; // bits 0..8: the column can be copy number 0..8
+constexpr int X_BIT = 1 << N_CN; // bit N_CN: the column can be X
+constexpr int CN_BITS = X_BIT - 1; // bits 0..MAX_CN: the column can be copy number 0..MAX_CN
 static double lower_bound_message(const std::vector<int> &left,
                                   const std::vector<int> &right, int branch) {
     // left:  column masks of the left message (bit c = copy number c can be there; X_BIT = X)
@@ -193,11 +205,11 @@ static double lower_bound_message(const std::vector<int> &left,
         std::vector<std::pair<int, int>> previous;
         for (size_t i = first; i < end; ++i) {
             std::vector<std::pair<int, int>> current;
-            for (int x = 0; x < 9; ++x)
+            for (int x = 0; x < N_CN; ++x)
                 if (left[i] & (1 << x))
-                    for (int y = 0; y < 9; ++y)
+                    for (int y = 0; y < N_CN; ++y)
                         if (right[i] & (1 << y)) {
-                            int state = 9 * x + y, id = graph.AddState();
+                            int state = N_CN * x + y, id = graph.AddState();
                             current.emplace_back(state, id);
                             if (i == first)
                                 graph.AddArc(0, Arc(state + 1, state + 1,
@@ -207,8 +219,7 @@ static double lower_bound_message(const std::vector<int> &left,
                                     graph.AddArc(
                                         source,
                                         Arc(state + 1, state + 1,
-                                            W(chromosome_bound::EDGE[branch][(old / 9 * 9 + x) * 81 +
-                                                                     old % 9 * 9 + y]), id));
+                                            W(chromosome_bound::EDGE[branch][edge_index(old, state)]), id));
                         }
             previous = std::move(current);
 

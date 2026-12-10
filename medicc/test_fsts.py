@@ -114,8 +114,8 @@ def test_fstlib_sym_total_cn(pair: PairTest):
 
 
 # The fstengine (the default model) next to master's bundled FSTs above.
-# Without WGD the models are the same. With WGD the fstengine doubles (c -> min(2c, 8), capped)
-# and allows at most two WGDs per branch, while master's default FST adds one copy per WGD
+# Without WGD the models are the same. With WGD the fstengine doubles without a cap
+# (c -> 2c for c <= 8, copy numbers up to 16) and allows at most two WGDs per branch, while master's default FST adds one copy per WGD
 # (c -> c + 1) and master's --wgd-x2 FST doubles without a cap (no WGD where 2c > 8).
 FST_ASYMM_WGD_X2 = medicc.io.read_fst(user_fst=os.path.join(OBJECTS_DIR, 'wgd_x2_asymm.fst'))
 
@@ -153,8 +153,8 @@ class ModelTest:
 
 MODEL_TESTS = [
     ModelTest('22222X222X222', '44444X444X444', 2, 1, 1),  # old default: +1 per WGD, so 2 -> 4 takes two
-    ModelTest('5', '8', 3, 3, 1),                          # cap: 5 -> min(10, 8); old x2 cannot double 5
-    ModelTest('3', '8', 5, 3, 2),                          # 3 -> 6 -> min(12, 8): two capped WGDs
+    ModelTest('5', '8', 3, 3, 2),                          # 5 -> 4 (loss) -> 8 (WGD)
+    ModelTest('3', '8', 5, 3, 2),                          # 3 -> 4 (gain) -> 8 (WGD)
     ModelTest('1X1', '8X8', 11, 3, 4),                     # at most two WGDs: 1 -> 2 (gains), 2 -> 4 -> 8
     ModelTest('2X1', '4X2', 2, 1, 1),                      # one WGD doubles the whole genome
 ]
