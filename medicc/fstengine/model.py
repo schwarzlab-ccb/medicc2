@@ -21,12 +21,15 @@ class ModelConfig:
 
     ''no_wgd'' restricts the model to A (losses followed by gains, no WGD).
     ''total_copy_numbers'' only states the data mode; the model is the same
+    ''capped_wgd'' True: a WGD maps c -> min(2c, 8) (default). False: a WGD maps
+    0..4 -> 0, 2, 4, 6, 8 and is impossible while any copy number is 5..8.
     """
     total_copy_numbers: bool = False
     no_wgd: bool = False
+    capped_wgd: bool = True
 
     def __post_init__(self):
-        for name in ('total_copy_numbers', 'no_wgd'):
+        for name in ('total_copy_numbers', 'no_wgd', 'capped_wgd'):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
 
@@ -51,7 +54,7 @@ def library():
 
     signatures = { # (return type, [argument type])
         'am_error': (s, []),
-        'fstengine_load': (p, [s, i]),
+        'fstengine_load': (p, [s, i, i]),
         'am_free': (None, [p]),
         'am_string': (p, [s]),
         'am_drop': (None, [p]),
@@ -110,7 +113,8 @@ class Model:
             raise TypeError("config must be a medicc.fstengine.ModelConfig.")
         self.handle = None
         self.lib = library()
-        self.handle = self.lib.fstengine_load(PARTS_FILE.encode(), self.config.no_wgd)
+        self.handle = self.lib.fstengine_load(PARTS_FILE.encode(), self.config.no_wgd,
+                                             self.config.capped_wgd)
         if not self.handle:
             raise RuntimeError(self.lib.am_error().decode())
 

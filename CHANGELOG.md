@@ -8,6 +8,10 @@
   `--no-wgd` removes the WGDs. `medicc.io.read_fst()` returns its `ModelConfig`; `--fst PATH` still loads a custom
   FST with fstlib (the 1.x FSTs stay in `medicc/objects`). `--prune-weight` > 0 needs `--fst`; `--wgd-x2` has no
   effect
+* Expert option `--no-cap-wgd` (`ModelConfig(capped_wgd=False)`, `read_fst(capped_wgd=False)`).
+  The default keeps the capped doubling c -> min(2c, 8). `--no-cap-wgd` only doubles copy numbers
+  0..4 (to 0, 2, 4, 6, 8); a WGD is impossible while any copy number is 5..8. The uncapped A o D is stored as the
+  `AD_UNCAPPED` block of `objects/ancestral_parts.txt`
 * Per-branch WGD counts by default: `_branch_wgds.tsv` (`parent`, `child`, `wgd_count`, including zero counts) and
   `final_tree.branch_wgd_counts`. Ties between histories with different numbers of WGDs use the fewest WGDs. The
   `wgd_status` of `_summary.tsv` no longer needs `--events`

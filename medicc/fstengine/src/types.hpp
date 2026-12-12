@@ -31,11 +31,16 @@ struct Message {
 struct SuffixData; // pair_filter.hpp
 struct Model {
     Vec a, ad;
+    // AD with the uncapped doubling (only 0..4 doubled; 5..8 cannot pass a WGD), from the
+    // AD_UNCAPPED block. With capped_wgd = false it replaces ad when the model is loaded.
+    Vec ad_uncapped;
     // a_even: A with only even input copy numbers (and X). After a WGD every copy number is
     // even (2c, capped at 8), so the A after the last WGD can be a_even.
     Vec a_even;
     Vec loss, gain, doubling;
     int max_wgds = 2;
+    // true: D(c) = min(2c, 8) (default). false: D(c) = 2c for c <= 4, no WGD over 5..8.
+    bool capped_wgd = true;
     // A o (one CN string), with its forward / backward distances, per string ("A"/"E" + string).
     // Built by suffix_data() (pair_filter.hpp); large, so the scheduler clears it after each row.
     std::unordered_map<std::string, std::shared_ptr<const SuffixData>> suffix_cache;

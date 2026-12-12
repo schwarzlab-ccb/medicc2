@@ -36,8 +36,9 @@ MAX_WGDS = 2
 
 # --- independent OpenFST oracle ------------------------------------------------------------
 
-def _doubling(sym):
-    """Mandatory capped WGD: c -> min(2c, 8), X -> X, cost 1 once per genome."""
+def _doubling(sym, capped=True):
+    """Mandatory capped WGD: c -> min(2c, 8), X -> X, cost 1 once per genome.
+    Uncapped: c -> 2c only for 2c <= 8 (no arc for 5..8)."""
     f = fstlib.Fst()
     f.set_input_symbols(sym)
     f.set_output_symbols(sym)
@@ -45,6 +46,8 @@ def _doubling(sym):
     f.set_start(first)
     f.set_final(rest, 0)
     for c in [str(i) for i in range(MAX_CN + 1)] + ['X']:
+        if not capped and c != 'X' and 2 * int(c) > MAX_CN:
+            continue
         d = c if c == 'X' else str(min(2 * int(c), MAX_CN))
         f.add_arc(first, (c, d, 1, rest))
         f.add_arc(rest, (c, d, 0, rest))
@@ -90,12 +93,12 @@ class FstOracle:
     union of the chains keeps the minimum cost of every word (the "+" of P).
     """
 
-    def __init__(self, wgds=MAX_WGDS):
+    def __init__(self, wgds=MAX_WGDS, capped=True):
         self.sym = medicc.create_symbol_table(MAX_CN, 'X')
         parts = medicc.create_copynumber_fst(symbol_table=self.sym, sep='X', enable_wgd=False,
                                              output_all=True)
         a = [parts['L_LOH'], parts['G']]
-        self.chains = [a + [_doubling(self.sym), *a] * k for k in range(wgds + 1)]
+        self.chains = [a + [_doubling(self.sym, capped), *a] * k for k in range(wgds + 1)]
 
     def language(self, words):
         return _union([fstlib.factory.from_string(w, final_weight=c, isymbols=self.sym,
@@ -129,6 +132,11 @@ class FstOracle:
 @pytest.fixture(scope='module')
 def oracle():
     return FstOracle()
+
+
+@pytest.fixture(scope='module')
+def uncapped_oracle():
+    return FstOracle(capped=False)
 
 
 @pytest.fixture(scope='module')
@@ -233,7 +241,7 @@ def test_model_parts_file_is_well_formed():
         for _ in range(count):
             s, i, o, w, t = (int(next(tokens)) for _ in range(5))
             assert 0 <= s < states and 0 <= t < states and 0 <= i <= 9 and 0 <= o <= 9 and w >= 0
-    assert {'L_LOH', 'G', 'A', 'AD'} <= seen
+    assert {'L_LOH', 'G', 'A', 'AD', 'AD_UNCAPPED'} <= seen
 
 
 def test_frozen_two_bin_answers_are_consistent(two_bin_oracle):
@@ -280,6 +288,86 @@ def test_no_wgd_scores_match_a_only_oracle(a_only_oracle):
             for j, y in enumerate(words):
                 assert model.score(x, y, directed=True) == directed[i, j], (x, y)
                 assert model.score(x, y) == undirected[i, j], (x, y)
+
+
+UNCAPPED = ModelConfig(capped_wgd=False)
+
+
+def test_uncapped_random_scores_match_fst_oracle(uncapped_oracle):
+    with Model(UNCAPPED) as model:
+        for x, y in random_layout_pairs(150, seed=11):
+            assert model.score(x, y, directed=True) == uncapped_oracle.directed(x, y), (x, y)
+            assert model.score(x, y) == uncapped_oracle.kernel(x, y), (x, y)
+
+
+def test_uncapped_join_keeps_every_optimal_ancestor(uncapped_oracle):
+    with Model(UNCAPPED) as model:
+        for x, y in random_layout_pairs(25, seed=7, chromosomes=(1, 2), bins=(1, 2)):
+            best = uncapped_oracle.optimum(x, y)
+            if not best:
+                continue
+            left, right = model.string(x), model.string(y)
+            joined = model.join(left, right)
+            for z, cost in best.items():
+                assert model.resolve(z, joined) == (z, cost), (x, y, z)
+            for message in (joined, left, right):
+                message.close()
+
+
+def test_uncapped_branch_scores_match_fixed_count_oracle(a_only_oracle):
+    words, no_wgd, _ = a_only_oracle
+    # A WGD is only possible when every copy number is <= 4.
+    inf_row = np.full(len(words), np.inf)
+    after = [no_wgd[words.index(''.join(str(2 * int(c)) for c in word))] if max(word) <= '4' else inf_row
+             for word in words]
+    after = np.array(after)
+    costs = [no_wgd]
+    for _ in range(MAX_WGDS):
+        costs.append(1 + np.min(costs[-1][:, :, None] + after[None, :, :], axis=1))
+    best = np.min(costs, axis=0)
+    fewest = np.argmin(costs, axis=0)
+    with Model(UNCAPPED) as model:
+        for i, parent in enumerate(words):
+            for j, child in enumerate(words):
+                count = fewest[i, j] if np.isfinite(best[i, j]) else None
+                assert model.branch_score(parent, child) == (best[i, j], count), (parent, child)
+
+
+@pytest.mark.parametrize('parent,child,capped,uncapped', [
+    ('5', '8', (1, 1), (2, 1)),          # capped: 5 -> min(10, 8); uncapped: loss to 4, then WGD
+    ('8', '8', (0, 0), (0, 0)),
+    ('44', '88', (1, 1), (1, 1)),
+    ('45', '88', (1, 1), (2, 1)),        # 5 blocks the WGD until it is lost to 4
+    ('55', '88', (1, 1), (2, 1)),        # one loss spans both bins
+    ('3', '8', (2, 1), (2, 1)),          # 3 -> 4 -> 8 (also capped: 3 -> 4 -> 8 ties 3 -> 6 -> 8)
+    ('1X1', '8X8', (4, 2), (4, 2)),
+])
+def test_capped_and_uncapped_branch_score_examples(parent, child, capped, uncapped):
+    with Model() as model:
+        assert model.branch_score(parent, child) == capped
+    with Model(UNCAPPED) as model:
+        assert model.branch_score(parent, child) == uncapped
+
+
+def test_uncapped_histories_double_only_up_to_four():
+    pairs = [('5', '8'), ('45', '88'), ('1X1', '8X8'), ('3537', '8255'), ('8X1', '8X8')]
+    pairs += random_layout_pairs(40, seed=17, chromosomes=(1, 3), bins=(1, 3))
+    with Model(UNCAPPED) as model:
+        for parent, child in pairs:
+            score, count = model.branch_score(parent, child)
+            if count is None:
+                continue
+            cost, stages = model.history(parent, child)
+            assert cost == score
+            current = parent
+            for stage in stages:
+                assert stage['before'] == current
+                if stage['type'] == 'wgd':
+                    assert max(stage['before'].replace('X', '0') or '0') <= '4', (parent, child, stage)
+                    assert stage['after'] == ''.join(c if c == 'X' else str(2 * int(c))
+                                                     for c in stage['before'])
+                current = stage['after']
+            assert current == child
 
 
 def test_scores_survive_cache_clearing():
@@ -489,6 +577,7 @@ def test_scheduler_is_independent_of_cores():
 def test_read_fst_selects_the_model():
     assert medicc.io.read_fst() == ModelConfig()
     assert medicc.io.read_fst(no_wgd=True, total_copy_numbers=True) == ModelConfig(True, True)
+    assert medicc.io.read_fst(capped_wgd=False) == ModelConfig(capped_wgd=False)
     assert isinstance(medicc.io.read_fst(user_fst=ROOT / 'medicc' / 'objects' / 'wgd_asymm.fst'), fstlib.Fst)
 
 
@@ -536,6 +625,22 @@ def test_cli_default_branch_wgds(tmp_path):
             assert pd.read_csv(events_file, sep='\t')['type'].eq('wgd').sum() == expected
         summary = pd.read_csv(out / 'case_summary.tsv', sep='\t', header=None, index_col=0)[1]
         assert summary['wgd_status'] == ('WGD on branch sample (2 WGDs)' if expected else 'no WGD')
+
+
+def test_cli_no_cap_wgd_flag(tmp_path):
+    # 55 -> 88: capped, one WGD (5 -> min(10, 8)); uncapped, one loss to 44 first, then one WGD.
+    frame = branch_frame('55', '88').rename(index={'diploid': 'matched_normal'})
+    source = tmp_path / 'case.tsv'
+    frame.to_csv(source, sep='\t')
+    for flags, expected in (((), 1), (('--no-cap-wgd',), 2)):
+        out = tmp_path / f'out{expected}'
+        run = run_medicc2(source, out, '-a', 'cn', '--total-copy-numbers', '--normal-name',
+                          'matched_normal', '--no-plot-tree', '--plot', 'none', '--events', *flags)
+        assert run.returncode == 0, run.stderr
+        summary = pd.read_csv(out / 'case_summary.tsv', sep='\t', header=None, index_col=0)[1]
+        assert float(summary['tree_length']) == expected
+        events = pd.read_csv(out / 'case_copynumber_events_df.tsv', sep='\t')
+        assert len(events) == expected and events['type'].eq('wgd').sum() == 1
 
 
 def test_cli_rejects_events_with_a_custom_fst(tmp_path):

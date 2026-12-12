@@ -115,7 +115,7 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
                     continue;
                 }
                 double lower = directed ? 0 : lower_bound_with_wgd(a, b, branch),
-                       upper = upper_bound_with_wgd(a, b, k, j, directed);
+                       upper = upper_bound_with_wgd(a, b, k, j, directed, m.capped_wgd);
                 bounds[i].lower[branch] = lower;
                 bounds[i].upper[branch] = upper;
                 if (lower == upper)
