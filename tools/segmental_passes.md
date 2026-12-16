@@ -1,8 +1,10 @@
-# Two-pass segmental doubling experiment
+# x2 gains (two-pass segmental doubling model)
 
-Enable the model with `--x2-passes` or `Model(ModelConfig(x2_passes=True))` from
-`medicc.fstengine`. Keep the flag off for the stock model. Build the engine
-from this worktree before using it. A new loader accepts the extra option. The original C entry point remains available.
+`--x2-gain` is an expert option. On top of the usual +1 gain it adds an alternative x2 gain:
+the same interval event (a run of segments on one chromosome, cost one) that doubles every copy
+number inside instead of adding one. Enable it with `--x2-gain` or
+`Model(ModelConfig(x2_gain=True))` from `medicc.fstengine`. Keep the flag off for the stock model. Rebuild the engine
+(or reinstall the package) after checking out this code. A new loader accepts the extra option. The original C entry point remains available.
 
 ## What one pass means
 
@@ -64,7 +66,7 @@ with the existing local max-CN-8 environment, run
 
 ```sh
 envdir="$PWD/.conda-envs/medicc2.5-maxcn-8"
-repo="$PWD/feature-x2-passes"
+repo="$PWD/feature-x2-passes"   # path of the checkout that has --x2-gain
 ulimit -v 11000000
 mkdir -p "$repo/build"
 g++ -std=c++17 -O3 -march=native -shared -fPIC -I"$envdir/include" \

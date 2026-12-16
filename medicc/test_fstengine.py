@@ -93,12 +93,12 @@ class FstOracle:
     union of the chains keeps the minimum cost of every word (the "+" of P).
     """
 
-    def __init__(self, wgds=MAX_WGDS, capped=True, x2_passes=False):
+    def __init__(self, wgds=MAX_WGDS, capped=True, x2_gain=False):
         self.sym = medicc.create_symbol_table(MAX_CN, 'X')
         parts = medicc.create_copynumber_fst(symbol_table=self.sym, sep='X', enable_wgd=False,
                                              output_all=True)
         a = [parts['L_LOH'], parts['G']]
-        if x2_passes:
+        if x2_gain:
             single = medicc.create_1step_x2_gain_fst(self.sym, capped=capped)
             a = a + [single] + a + [single] + a
         self.chains = [a + [_doubling(self.sym, capped), *a] * k for k in range(wgds + 1)]
@@ -695,8 +695,8 @@ def test_cli_plot_wgd_only_changes_plots(tmp_path):
 def test_passes_oracle(capped):
     # Determinize only the acyclic language after pushing the current
     # profiles through each primitive. Never compose the whole model.
-    oracle = FstOracle(capped=capped, x2_passes=True)
-    with Model(ModelConfig(x2_passes=True, capped_wgd=capped)) as model:
+    oracle = FstOracle(capped=capped, x2_gain=True)
+    with Model(ModelConfig(x2_gain=True, capped_wgd=capped)) as model:
         for x, y in random_layout_pairs(14, 59, chromosomes=(1, 1), bins=(1, 2)):
             assert model.score(x, y, directed=True) == oracle.directed(x, y), (x, y)
             assert model.score(x, y) == oracle.kernel(x, y), (x, y)
@@ -732,14 +732,14 @@ def test_passes_intervals():
     ('181', '888', 4), ('4X4', '8X8', 2), ('101', '404', 2),
     ('11X11', '11X17', 4), ('0', '1', math.inf), ('1111', '1111', 0)])
 def test_passes_no_wgd(x, y, d):
-    with Model(ModelConfig(x2_passes=True, no_wgd=True)) as m:
+    with Model(ModelConfig(x2_gain=True, no_wgd=True)) as m:
         assert m.score(x, y, directed=True) == d
         if d < math.inf:
             assert m.history(x, y)[0] == d
 
 
 def test_passes_events(tmp_path):
-    cfg = ModelConfig(x2_passes=True)
+    cfg = ModelConfig(x2_gain=True)
     with Model(cfg) as m:
         for x, y, d, k in [('11111','18681',4,0), ('11X11','11X17',4,0),
                             ('1X1','2X2',1,1), ('1X1X1','4X4X4',2,2)]:
@@ -754,7 +754,7 @@ def test_passes_events(tmp_path):
 def test_passes_stage_sweep():
     # The long no-WGD scorer uses a different elimination order from
     # traceback. Check both against the same fixed input and event count.
-    with Model(ModelConfig(x2_passes=True, no_wgd=True)) as m:
+    with Model(ModelConfig(x2_gain=True, no_wgd=True)) as m:
         for y in ('18681212', '20202848', '122121873', '73680101', '81828282'):
             x = '1' * len(y)
             score = m.score(x, y, directed=True)

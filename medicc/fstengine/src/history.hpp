@@ -107,7 +107,7 @@ static std::string history_from_score(Model &m, const std::string &x, const std:
     if (wgd_count < 0 || wgd_count > m.max_wgds || !std::isfinite(event_count) ||
         event_count < wgd_count || std::floor(event_count) != event_count)
         throw std::runtime_error("Invalid branch score or WGD count");
-    if (m.x2_passes) {
+    if (m.x2_gain) {
         // Trace the same sequence of primitive states as the scorer.
         // Duplicate columns inherit the same history at no additional cost.
         compatible(x, y);

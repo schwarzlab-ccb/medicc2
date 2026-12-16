@@ -16,7 +16,7 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
     """Create a DataFrame of the minimum-cost copy-number events with the fstengine model.
 
     For every branch one optimal ordered history (losses, gains and WGDs) is taken from the
-    fstengine and split into unit events on intervals of bins. With model_config.x2_passes the
+    fstengine and split into unit events on intervals of bins. With model_config.x2_gain the
     history also has segmental doublings (type 'gain_x2': every non-zero copy number of the
     interval is doubled). Every event costs 1, so
     the number of events of a branch equals its branch length; the events replay the parent profile

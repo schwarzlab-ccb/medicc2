@@ -108,7 +108,7 @@ static Message join(Model &m, const Message &l, const Message &r) {
             // Every chromosome costs >= 0, so this one may use at most best - total
             // search() keeps states equal to the cap, so ties survive
             Search result;
-            if (m.x2_passes)
+            if (m.x2_gain)
                 result = passes::messages(m, parts[i].first, parts[i].second, k, j, false,
                                           room, true);
             else {
@@ -165,7 +165,7 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
                 break;
             }
             Search result;
-            if (m.x2_passes)
+            if (m.x2_gain)
                 result = passes::messages(m, parts[i].first, parts[i].second, 0, branch, true,
                                           best - total - remaining, false);
             else {

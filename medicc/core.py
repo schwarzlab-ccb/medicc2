@@ -217,7 +217,7 @@ def _check_fstengine_options(input_df, model_config, prune_weight, no_wgd, total
     if no_wgd and not model_config.no_wgd:
         model_config = fstengine.ModelConfig(total_copy_numbers=model_config.total_copy_numbers,
                                              no_wgd=True, capped_wgd=model_config.capped_wgd,
-                                             x2_passes=model_config.x2_passes)
+                                             x2_gain=model_config.x2_gain)
     return model_config
 
 

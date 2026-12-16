@@ -31,7 +31,7 @@ struct Message {
 struct SuffixData; // pair_filter.hpp
 namespace passes { struct Primitives; }
 struct Model {
-    bool x2_passes = false;
+    bool x2_gain = false;
     std::shared_ptr<const passes::Primitives> passes;
     Vec a, ad;
     // AD with the uncapped doubling (only 0..4 doubled; 5..8 cannot pass a WGD), from the

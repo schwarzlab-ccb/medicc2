@@ -30,10 +30,10 @@ struct BoundTables {
 };
 static BoundTables bound_tables(const Model &m, bool directed = false) {
     if (directed)
-        return m.x2_passes
+        return m.x2_gain
             ? BoundTables{chromosome_bound::END_DIRECTED_PASSES, chromosome_bound::EDGE_DIRECTED_PASSES}
             : BoundTables{chromosome_bound::END_DIRECTED, chromosome_bound::EDGE_DIRECTED};
-    if (m.x2_passes)
+    if (m.x2_gain)
         return {chromosome_bound::END_PASSES, chromosome_bound::EDGE_PASSES};
     return {chromosome_bound::END, chromosome_bound::EDGE};
 }

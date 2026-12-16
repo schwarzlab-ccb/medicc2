@@ -58,9 +58,9 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     if (known != m.chromosome_scores.end())
         return known->second;
     double value;
-    if (m.x2_passes && directed) {
+    if (m.x2_gain && directed) {
         value = passes::directed(m, x, y, j, cap);
-    } else if (m.x2_passes) {
+    } else if (m.x2_gain) {
         value = passes::messages(m, {linear(x),0,int(x.size())}, {linear(y),0,int(y.size())},
                                  k, j, false, cap, false, false).cost;
     } else if (!directed) {

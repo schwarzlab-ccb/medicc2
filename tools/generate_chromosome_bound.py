@@ -94,9 +94,9 @@ def primitive_g2(states):
 # The table for the whole model. endpoint = True: states are one copy number 0..8 (9 states);
 # endpoint = False: states are pairs (left, right) of neighbours (81 states). capped = True: the
 # doubling is D(c) = min(2c, 8); capped = False: no doubling above 4 (main only uses capped = True).
-# x2_passes = True: B = A S A S A (two single-layer segmental doubling passes).
+# x2_gain = True: B = A S A S A (two single-layer segmental doubling passes).
 # directed = True: the tables of one branch (parent -> child), not of a pair of branches.
-def tables(endpoint, capped, x2_passes=False, directed=False):
+def tables(endpoint, capped, x2_gain=False, directed=False):
     if endpoint:
         states = list(itertools.product(range(9), repeat=1)) # [(0.), (1.), ..., (8.)]
     else:
@@ -105,7 +105,7 @@ def tables(endpoint, capped, x2_passes=False, directed=False):
     ids = {s: i for i, s in enumerate(states)}
     # A = L_LOH o G: first the losses, then the gains
     a = minplus(primitive_l_loh(states), primitive_g(states))
-    if x2_passes:
+    if x2_gain:
         base = a
         s = primitive_g2(states)
         for _ in range(2):
@@ -138,12 +138,12 @@ def main():
     text += '// Capped D(c)=min(2*c,8); branch index 3*ka+kb. WGD costs excluded.\n'
     text += '// _PASSES: the model with x2 gains. _DIRECTED: one branch, index = WGDs, 255 = impossible.\n'
     text += '#pragma once\nnamespace chromosome_bound {\n'
-    for name, endpoint, x2_passes, directed in [
+    for name, endpoint, x2_gain, directed in [
             ('END', True, False, False), ('EDGE', False, False, False),
             ('END_PASSES', True, True, False), ('EDGE_PASSES', False, True, False),
             ('END_DIRECTED', True, False, True), ('EDGE_DIRECTED', False, False, True),
             ('END_DIRECTED_PASSES', True, True, True), ('EDGE_DIRECTED_PASSES', False, True, True)]:
-        table = tables(endpoint, True, x2_passes, directed)
+        table = tables(endpoint, True, x2_gain, directed)
         table = table.reshape(len(table), -1)
         # every pair of profiles has a common ancestor; a directed branch can be impossible (255)
         assert 0 <= table.min() and (table.max() < 255 or directed)

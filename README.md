@@ -4,8 +4,6 @@
 [![Conda](https://img.shields.io/conda/v/bioconda/medicc2?color=green)](https://anaconda.org/bioconda/medicc2)
 [![Tests](https://github.com/schwarzlab-ccb/medicc2/actions/workflows/tests.yml/badge.svg)](https://github.com/ICCB-Cologne/medicc2/actions/workflows/tests.yml)
 
-This worktree offers an experimental [two-pass segmental doubling model](tools/segmental_passes.md) via `--x2-passes`.
-
 For more information see the accompanying publication [Whole-genome doubling-aware copy number phylogenies for cancer evolution with MEDICC2](https://genomebiology.biomedcentral.com/articles/10.1186/s13059-022-02794-9).
 
 # Installation
@@ -81,6 +79,7 @@ The built-in model (`medicc/fstengine`, a C++ engine on top of OpenFST) explains
 * `--fst`: Expert option: path to a custom FST (e.g. one of the FSTs in `medicc/objects`). It replaces the built-in model; `--events` is not available with it. Default: None
 * `--fst-chr-separator`: Expert option: character used to separate chromosomes in the FST. Default: 'X'
 * `--wgd-x2`: Expert option: no effect, the built-in model always treats WGD as a x2 operation. Default: False
+* `--x2-gain`: Expert option (experimental): on top of the usual +1 gain, allow an alternative x2 gain. Like a +1 gain it covers a run of segments on one chromosome and costs one event, but it doubles every copy number inside (capped at 8 like the WGD). Exact but can be slow on very fragmented genomes; see [tools/segmental_passes.md](tools/segmental_passes.md). Built-in model only. Default: False
 
 
 ## Input files

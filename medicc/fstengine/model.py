@@ -23,16 +23,18 @@ class ModelConfig:
     ''total_copy_numbers'' only states the data mode; the model is the same
     ''capped_wgd'' True: a WGD maps c -> min(2c, 8) (default). False: a WGD maps
     0..4 -> 0, 2, 4, 6, 8 and is impossible while any copy number is 5..8.
-    ''x2_passes'' True: insert two optional segmental doubling passes between loss/gain blocks (segmental x2
-    gains: the same interval event as a +1 gain, cost 1, c -> 2c, capped like the WGD).
+    ''x2_gain'' True (expert option): on top of the +1 gain there is an alternative x2 gain, the same
+    interval event as a +1 gain (one chromosome, cost 1) that doubles every copy number inside
+    (c -> 2c, capped like the WGD). Up to two x2 gains can cover a segment between WGDs, with
+    losses and +1 gains before, between and after them (B = A S A S A instead of A).
     """
     total_copy_numbers: bool = False
     no_wgd: bool = False
     capped_wgd: bool = True
-    x2_passes: bool = False
+    x2_gain: bool = False
 
     def __post_init__(self):
-        for name in ('total_copy_numbers', 'no_wgd', 'capped_wgd', 'x2_passes'):
+        for name in ('total_copy_numbers', 'no_wgd', 'capped_wgd', 'x2_gain'):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
 
@@ -118,7 +120,7 @@ class Model:
         self.handle = None
         self.lib = library()
         self.handle = self.lib.fstengine_load_with_passes(
-            PARTS_FILE.encode(), self.config.no_wgd, self.config.capped_wgd, self.config.x2_passes)
+            PARTS_FILE.encode(), self.config.no_wgd, self.config.capped_wgd, self.config.x2_gain)
         if not self.handle:
             raise RuntimeError(self.lib.am_error().decode())
 
@@ -208,7 +210,7 @@ class Model:
 
         Returns:
             tuple: (score, stages) where stages is a list of dicts with the keys
-            'type' ('loss', 'gain', 'wgd', or 'gain_x2' with x2_passes), 'before' and 'after'
+            'type' ('loss', 'gain', 'wgd', or 'gain_x2' with x2_gain), 'before' and 'after'
             (profiles).
 
         Raises:

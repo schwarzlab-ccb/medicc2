@@ -71,7 +71,7 @@ def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv',
     return input_df
 
 
-def read_fst(user_fst=None, no_wgd=False, total_copy_numbers=False, capped_wgd=True, x2_passes=False):
+def read_fst(user_fst=None, no_wgd=False, total_copy_numbers=False, capped_wgd=True, x2_gain=False):
     """Select the copy-number model passed to medicc.main.
 
     Parameters
@@ -87,10 +87,11 @@ def read_fst(user_fst=None, no_wgd=False, total_copy_numbers=False, capped_wgd=T
     capped_wgd : bool
         True (default): a WGD maps c -> min(2c, 8). False: a WGD only doubles copy numbers
         0..4 (-> 0, 2, 4, 6, 8); it is impossible while any copy number is 5..8.
-    x2_passes : bool
-        True: two optional passes of segmental doublings between loss/gain blocks (the same interval
-        event as a +1 gain, cost 1, every copy number inside is doubled; capped like the WGD).
-        Experimental; default False.
+    x2_gain : bool
+        True: on top of the +1 gain, allow an alternative x2 gain (the same interval event as a +1
+        gain, cost 1, every copy number inside is doubled; capped like the WGD). Up to two x2 gains
+        can cover a segment between WGDs, with losses and +1 gains before, between and after them.
+        Expert option, experimental; default False.
 
     Returns
     -------
@@ -101,7 +102,7 @@ def read_fst(user_fst=None, no_wgd=False, total_copy_numbers=False, capped_wgd=T
     if user_fst is not None:
         return fstlib.read(user_fst)
     return medicc.fstengine.ModelConfig(total_copy_numbers=total_copy_numbers, no_wgd=no_wgd,
-                                        capped_wgd=capped_wgd, x2_passes=x2_passes)
+                                        capped_wgd=capped_wgd, x2_gain=x2_gain)
 
 
 
