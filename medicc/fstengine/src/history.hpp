@@ -107,6 +107,57 @@ static std::string history_from_score(Model &m, const std::string &x, const std:
     if (wgd_count < 0 || wgd_count > m.max_wgds || !std::isfinite(event_count) ||
         event_count < wgd_count || std::floor(event_count) != event_count)
         throw std::runtime_error("Invalid branch score or WGD count");
+    if (m.x2_passes) {
+        // Trace the same sequence of primitive states as the scorer.
+        // Duplicate columns inherit the same history at no additional cost.
+        compatible(x, y);
+        const int n = (wgd_count + 1) * 9;
+        std::vector<std::string> words(n);
+        int cost = wgd_count;
+        auto xs = chromosome_words(x), ys = chromosome_words(y);
+        for (size_t c = 0; c < xs.size(); ++c) {
+            if (c)
+                for (auto &s : words) s += 'X';
+            std::string a, b;
+            std::vector<int> index;
+            for (size_t i = 0; i < xs[c].size(); ++i) {
+                if (a.empty() || a.back() != xs[c][i] || b.back() != ys[c][i]) {
+                    a += xs[c][i];
+                    b += ys[c][i];
+                }
+                index.push_back(int(a.size()) - 1);
+            }
+            std::vector<passes::Key> path;
+            double v = passes::directed(m, a, b, wgd_count, event_count - cost, &path);
+            if (!std::isfinite(v)) throw std::runtime_error("No ASASA history within score bound");
+            cost += int(v);
+            for (int i : index) {
+                int cn = a[i] - '0';
+                words[0] += a[i];
+                for (int k = 0; k <= wgd_count; ++k) {
+                    if (k) {
+                        cn = m.passes->doubled[cn];
+                        if (cn < 0) throw std::runtime_error("Invalid WGD in ASASA history");
+                        words[k * 9] += char('0' + cn);
+                    }
+                    for (int h = 0; h < 8; ++h) {
+                        int d = passes::active(path[i], k * 8 + h);
+                        if (h % 3 == 0) cn = std::max(0, cn - d);
+                        else if (h % 3 == 1 && cn) cn += d;
+                        else if (h % 3 == 2 && d) cn = std::min(8, cn * 2);
+                        words[k * 9 + h + 1] += char('0' + cn);
+                    }
+                }
+                if (cn != b[i] - '0') throw std::runtime_error("ASASA history endpoint mismatch");
+            }
+        }
+        if (cost != event_count) throw std::runtime_error("ASASA history and score disagree");
+        const char *names[] = {"loss","gain","gain_x2","loss","gain","gain_x2","loss","gain","wgd"};
+        std::string result = std::to_string(cost) + "\n";
+        for (int i = 1; i < n; ++i)
+            result += std::string(names[(i-1)%9]) + "\t" + words[i-1] + "\t" + words[i] + "\n";
+        return result;
+    }
     auto xs = chromosome_words(x), ys = chromosome_words(y);
     std::vector<const Vec *> stages{&m.loss, &m.gain};
     for (int k = 0; k < wgd_count; ++k) {

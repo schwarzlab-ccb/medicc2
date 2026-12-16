@@ -29,7 +29,10 @@ struct Message {
     int length = 0;
 };
 struct SuffixData; // pair_filter.hpp
+namespace passes { struct Primitives; }
 struct Model {
+    bool x2_passes = false;
+    std::shared_ptr<const passes::Primitives> passes;
     Vec a, ad;
     // AD with the uncapped doubling (only 0..4 doubled; 5..8 cannot pass a WGD), from the
     // AD_UNCAPPED block. With capped_wgd = false it replaces ad when the model is loaded.

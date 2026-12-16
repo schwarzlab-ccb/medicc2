@@ -216,7 +216,8 @@ def _check_fstengine_options(input_df, model_config, prune_weight, no_wgd, total
         raise MEDICCError("The built-in model requires integer copy numbers from 0 to 8.")
     if no_wgd and not model_config.no_wgd:
         model_config = fstengine.ModelConfig(total_copy_numbers=model_config.total_copy_numbers,
-                                             no_wgd=True, capped_wgd=model_config.capped_wgd)
+                                             no_wgd=True, capped_wgd=model_config.capped_wgd,
+                                             x2_passes=model_config.x2_passes)
     return model_config
 
 

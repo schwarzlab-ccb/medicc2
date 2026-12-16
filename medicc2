@@ -168,6 +168,11 @@ parser.add_argument("--no-cap-wgd", action='store_true', default=False, dest='no
                     at 8 (c -> min(2c, 8)). With --no-cap-wgd a WGD only doubles copy numbers 0 to 4
                     (to 0, 2, 4, 6, 8): a WGD is impossible while any copy number is 5 to 8.
                     Built-in model only (default: False).''', required=False)
+parser.add_argument("--x2-passes", action='store_true', default=False, dest='x2_passes',
+                    help='''Expert option (experimental): allow two passes of segmental doublings, each
+                    surrounded by losses and gains. Each event doubles a run of segments on one chromosome (c -> 2c, capped
+                    like the WGD) for the cost of one event. Built-in model only (default: False).''',
+                    required=False)
 args = parser.parse_args()
 
 if args.prune_weight < 0:
@@ -216,10 +221,15 @@ if args.fst is not None and args.no_cap_wgd:
     logger.warning("--no-cap-wgd has no effect with --fst (custom FST).")
 if args.no_cap_wgd:
     logger.info("Uncapped WGD: only copy numbers 0-4 can be doubled (--no-cap-wgd).")
+if args.fst is not None and args.x2_passes:
+    logger.warning("--x2-passes has no effect with --fst (custom FST).")
+if args.x2_passes:
+    logger.info("Segmental x2 gains enabled (--x2-passes, experimental).")
 fst = medicc.io.read_fst(user_fst=args.fst, 
                          no_wgd=args.no_wgd,
                          total_copy_numbers=args.total_copy_numbers,
-                         capped_wgd=not args.no_cap_wgd)
+                         capped_wgd=not args.no_cap_wgd,
+                         x2_passes=args.x2_passes)
 
 if args.user_tree is not None:
     logger.info("Importing user tree.")

@@ -16,7 +16,9 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
     """Create a DataFrame of the minimum-cost copy-number events with the fstengine model.
 
     For every branch one optimal ordered history (losses, gains and WGDs) is taken from the
-    fstengine and split into unit events on intervals of bins. Every event costs 1, so
+    fstengine and split into unit events on intervals of bins. With model_config.x2_passes the
+    history also has segmental doublings (type 'gain_x2': every non-zero copy number of the
+    interval is doubled). Every event costs 1, so
     the number of events of a branch equals its branch length; the events replay the parent profile
     into the child profile in the order given by event_order
 
@@ -40,6 +42,7 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
     cur_df = cur_df.copy()
     cur_df[alleles] = cur_df[alleles].astype(int)
     cur_df[['is_gain', 'is_loss', 'is_wgd']] = False
+    capped = model_config.capped_wgd if model_config is not None else True
     profiles = create_cn_str_dict(cur_df[alleles])
     # (allele, coordinates of one chromosome) in the order of the X-separated blocks
     normal_index = cur_df.loc[normal_name].index
@@ -79,7 +82,7 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
                             blocks, stage['before'].split('X'), stage['after'].split('X')):
                         branch_events.extend(_fstengine_stage_events(
                             cur_df, child.name, allele, coords, before, after, stage['type'],
-                            stage_nr, len(branch_events)))
+                            stage_nr, len(branch_events), capped))
                 if len(branch_events) != score:
                     raise MEDICCEventReconstructionError(
                         f"Number of events ({len(branch_events)}) differs from the branch length "
@@ -100,22 +103,28 @@ def calculate_all_cn_events(tree, cur_df, alleles=['cn_a', 'cn_b'], normal_name=
     return cur_df, events_df
 
 def _fstengine_stage_events(cur_df, sample_id, allele, coords, before, after, event_type, stage_nr,
-                         nr_previous):
-    """Split one loss or gain stage of one chromosome into unit interval events and mark the
-    affected bins in cur_df. Returns the event rows (EVENT_COLUMNS, event_order, stage)."""
+                         nr_previous, capped=True):
+    """Split one loss, gain or gain_x2 stage of one chromosome into unit interval events and
+    mark the affected bins in cur_df. Returns the event rows (EVENT_COLUMNS, event_order, stage)."""
     before = np.array(list(before), dtype=int)
     after = np.array(list(after), dtype=int)
     current = before.copy()
     rows = []
-    for first, end in _unit_intervals(before, after, event_type):
+    if event_type == 'gain_x2':
+        intervals = _x2_intervals(before, after, capped)
+    else:
+        intervals = _unit_intervals(before, after, event_type)
+    for first, end in intervals:
         old = current[first:end].copy()
         if event_type == 'loss':
             current[first:end] = np.maximum(0, old - 1)
+        elif event_type == 'gain_x2':
+            current[first:end] = np.minimum(8, 2 * old)
         else:
             current[first:end] = np.where(old == 0, 0, old + 1)
         for i in range(first, end):
             if old[i - first] != current[i]:
-                cur_df.loc[(sample_id, *coords[i]), 'is_' + event_type] = True
+                cur_df.loc[(sample_id, *coords[i]), 'is_loss' if event_type == 'loss' else 'is_gain'] = True
         rows.append([sample_id, coords[first][0], coords[first][1], coords[end - 1][2], allele,
                      event_type, int(current[first]), nr_previous + len(rows) + 1, stage_nr])
     if not np.array_equal(current, after):
@@ -144,6 +153,23 @@ def _unit_intervals(before, after, event_type):
                     yield first, last + 1
                     first = last = None
 
+
+def _x2_intervals(before, after, capped=True):
+    """Emit disjoint doublings, bridging unchanged zeros and capped eights."""
+    first = last = None
+    for i, (source, target) in enumerate(zip(before, after)):
+        doubled = min(8, 2 * source) if capped else 2 * source
+        if target != source:
+            if target != doubled:
+                raise MEDICCEventReconstructionError("History stage is not a doubling.")
+            if first is None:
+                first = i
+            last = i
+        elif doubled != source and first is not None:
+            yield first, last + 1
+            first = None
+    if first is not None:
+        yield first, last + 1
 
 
 def overlap_events(events_df=None, output_df=None, tree=None, overlap_threshold=0.9,
@@ -230,7 +256,10 @@ def overlap_events(events_df=None, output_df=None, tree=None, overlap_threshold=
         for allele in alleles:
             cur_events_df = events_df.loc[cur_branch]
             cur_events_df = cur_events_df.loc[cur_events_df['allele']==allele]
-            for event_type in ['gain', 'loss'] if replace_loh_with_loss else ['gain', 'loh', 'loss']:
+            event_types = ['gain', 'loss'] if replace_loh_with_loss else ['gain', 'loh', 'loss']
+            if (cur_events_df['type'] == 'gain_x2').any():
+                event_types.append('gain_x2')
+            for event_type in event_types:
                 cur_events_ranges = pr.PyRanges(cur_events_df.loc[cur_events_df['type'] == event_type].reset_index(
                 ).rename({'chrom': 'Chromosome', 'start': 'Start', 'end': 'End'}, axis=1))
 
@@ -254,8 +283,9 @@ def overlap_events(events_df=None, output_df=None, tree=None, overlap_threshold=
     if len(overlaps) > 0:
         all_events = pd.concat(overlaps)
 
-    all_events['final_name'] = all_events['name'].apply(lambda x: x.split(
-        'chr')[-1]) + all_events['event'].apply(lambda x: ' +' if x == 'gain' else (' -' if x == 'loss' else (' 0' if x == 'loh' else '')))
+    suffix = {'gain': ' +', 'gain_x2': ' ×2', 'loss': ' -', 'loh': ' 0'}
+    all_events['final_name'] = (all_events['name'].apply(lambda x: x.split('chr')[-1])
+                                + all_events['event'].map(suffix).fillna(''))
 
     all_events = (all_events
                   .reset_index()

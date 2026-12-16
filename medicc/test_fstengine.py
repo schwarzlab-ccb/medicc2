@@ -93,11 +93,14 @@ class FstOracle:
     union of the chains keeps the minimum cost of every word (the "+" of P).
     """
 
-    def __init__(self, wgds=MAX_WGDS, capped=True):
+    def __init__(self, wgds=MAX_WGDS, capped=True, x2_passes=False):
         self.sym = medicc.create_symbol_table(MAX_CN, 'X')
         parts = medicc.create_copynumber_fst(symbol_table=self.sym, sep='X', enable_wgd=False,
                                              output_all=True)
         a = [parts['L_LOH'], parts['G']]
+        if x2_passes:
+            single = medicc.create_1step_x2_gain_fst(self.sym, capped=capped)
+            a = a + [single] + a + [single] + a
         self.chains = [a + [_doubling(self.sym, capped), *a] * k for k in range(wgds + 1)]
 
     def language(self, words):
@@ -223,6 +226,8 @@ def replay(frame, events, parent, child, column="cn"):
         inside = chrom & start & end
         if event.type == 'loss':
             current[inside] = np.maximum(current[inside] - 1, 0)
+        elif event.type == 'gain_x2':
+            current[inside] = np.minimum(MAX_CN, current[inside] * 2)
         else:
             current[inside] = np.where(current[inside] == 0, 0, current[inside] + 1)
     return current
@@ -684,3 +689,81 @@ def test_cli_plot_wgd_only_changes_plots(tmp_path):
     assert outputs['true'] == outputs['false']
     run = run_medicc2(source, tmp_path / 'bad', '-a', 'cn', '--total-copy-numbers', '--plot-wgd', 'maybe')
     assert run.returncode != 0 and '--plot-wgd' in run.stderr
+
+
+@pytest.mark.parametrize('capped', [True, False])
+def test_passes_oracle(capped):
+    # Determinize only the acyclic language after pushing the current
+    # profiles through each primitive. Never compose the whole model.
+    oracle = FstOracle(capped=capped, x2_passes=True)
+    with Model(ModelConfig(x2_passes=True, capped_wgd=capped)) as model:
+        for x, y in random_layout_pairs(14, 59, chromosomes=(1, 1), bins=(1, 2)):
+            assert model.score(x, y, directed=True) == oracle.directed(x, y), (x, y)
+            assert model.score(x, y) == oracle.kernel(x, y), (x, y)
+            optima = oracle.optimum(x, y)
+            l, r = model.string(x), model.string(y)
+            joined = model.join(l, r)
+            assert joined.offset == min(optima.values())
+            for z, cost in optima.items():
+                assert model.resolve(z, joined) == (z, cost)
+            joined.close()
+            l.close()
+            r.close()
+
+
+def test_passes_intervals():
+    s = medicc.create_symbol_table(8, 'X')
+    one = medicc.create_1step_x2_gain_fst(s)
+
+    def score(a, b):
+        def f(w):
+            return fstlib.factory.from_string(w, isymbols=s, osymbols=s)
+        return _total(f(a) * one * f(b))
+    assert score('21212', '41414') == 3
+    assert score('202', '404') == 1
+    assert score('2X2', '4X4') == 2
+    assert score('2', '8') == math.inf
+    assert score('0', '1') == math.inf
+    assert score('484', '888') == 1
+
+
+@pytest.mark.parametrize('x,y,d', [
+    ('11111', '18681', 4), ('111', '151', 3), ('1111', '7368', 6),
+    ('181', '888', 4), ('4X4', '8X8', 2), ('101', '404', 2),
+    ('11X11', '11X17', 4), ('0', '1', math.inf), ('1111', '1111', 0)])
+def test_passes_no_wgd(x, y, d):
+    with Model(ModelConfig(x2_passes=True, no_wgd=True)) as m:
+        assert m.score(x, y, directed=True) == d
+        if d < math.inf:
+            assert m.history(x, y)[0] == d
+
+
+def test_passes_events(tmp_path):
+    cfg = ModelConfig(x2_passes=True)
+    with Model(cfg) as m:
+        for x, y, d, k in [('11111','18681',4,0), ('11X11','11X17',4,0),
+                            ('1X1','2X2',1,1), ('1X1X1','4X4X4',2,2)]:
+            assert m.branch_score(x, y) == (d, k)
+            frame = branch_frame(x, y)
+            tree = Phylo.read(io.StringIO(f'(diploid:0,sample:{d});'), 'newick')
+            _, events = medicc.event_reconstruction.calculate_all_cn_events(tree, frame, ['cn'], model_config=cfg)
+            assert len(events) == d and (events.type == 'wgd').sum() == k
+            assert list(replay(frame, events, 'diploid', 'sample')) == list(map(int, y.replace('X', '')))
+
+
+def test_passes_stage_sweep():
+    # The long no-WGD scorer uses a different elimination order from
+    # traceback. Check both against the same fixed input and event count.
+    with Model(ModelConfig(x2_passes=True, no_wgd=True)) as m:
+        for y in ('18681212', '20202848', '122121873', '73680101', '81828282'):
+            x = '1' * len(y)
+            score = m.score(x, y, directed=True)
+            assert m.history(x, y, branch_score=(score, 0))[0] == score
+
+
+def test_passes_bridge_intervals():
+    intervals = medicc.event_reconstruction._x2_intervals
+    assert list(intervals([4, 8, 0, 3, 1, 2], [8, 8, 0, 6, 1, 4])) == [(0, 4), (5, 6)]
+    assert list(intervals([4, 8, 3], [8, 8, 6], capped=False)) == [(0, 1), (2, 3)]
+    with pytest.raises(medicc.event_reconstruction.MEDICCEventReconstructionError):
+        list(intervals([1], [4]))
