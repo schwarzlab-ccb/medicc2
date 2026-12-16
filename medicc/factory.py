@@ -63,6 +63,43 @@ def create_1step_del_fst(symbol_table, separator='X', exclude_zero=False, w_stay
     return myfst
 
 
+def create_1step_x2_gain_fst(symbol_table, separator='X', capped=True, w_open=1, w_extend=0):
+    """One pass of disjoint segmental doublings, each confined to one chromosome.
+
+    The same interval event as the +1 gain (the inverse of create_1step_del_fst with
+    exclude_zero=True), only the step differs: every non-zero copy number c inside the event
+    becomes min(2c, max_cn) (capped=True) or 2c (capped=False: copy numbers above max_cn / 2
+    cannot be inside the event). A 0 inside the event stays 0, the separator ends the event,
+    opening the event costs w_open.
+    """
+    cns = _get_int_cns_from_symbol_table(symbol_table, separator)
+    max_cn = max(cns.values())
+    by_value = {v: s for s, v in cns.items()}
+    doubled = {s: by_value[min(2 * c, max_cn)] for s, c in cns.items()
+               if c > 0 and (capped or 2 * c <= max_cn)}
+
+    myfst = fstlib.Fst(arc_type='standard')
+    myfst.set_input_symbols(symbol_table)
+    myfst.set_output_symbols(symbol_table)
+
+    myfst.add_states(2)
+    myfst.set_start(0)
+    myfst.set_final(0, 0)
+    myfst.set_final(1, 0)
+
+    myfst.add_arcs(0, [(s, s, 0, 0) for s in cns.keys()])
+    myfst.add_arcs(0, [(s, t, w_open, 1) for s, t in doubled.items()])  # open an event
+    myfst.add_arcs(1, [(s, t, w_extend, 1) for s, t in doubled.items()])  # extend it
+    if '0' in cns.keys():
+        myfst.add_arc(1, ('0', '0', 0, 1))
+    myfst.add_arcs(1, [(s, s, 0, 0) for s in cns.keys() if s != '0'])  # end it
+    if separator is not None and separator != '':
+        myfst.add_arc(0, (separator, separator, 0, 0))
+        myfst.add_arc(1, (separator, separator, 0, 0))
+
+    return myfst
+
+
 def create_loh_fst(symbol_table, separator='X'):
 
     cns = _get_int_cns_from_symbol_table(symbol_table, separator)

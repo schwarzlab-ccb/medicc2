@@ -9,6 +9,8 @@ Parts:
     AD_UNCAPPED  A o D', made small; D' = uncapped doubling: only 0..4 are doubled
             (c -> 2c), 5..8 cannot pass a WGD (used with --no-cap-wgd)
 
+    S, S_UNCAPPED  one optional pass of segmental doubling intervals, restarted at X.
+    The two-pass model uses A S A S A, with independent choices in the two passes.
 File format, one block per part:
     NAME n_states start n_arcs
     final weight of state 0 .. n-1 (one line; NOT_FINAL = 100000000 means "not final")
@@ -53,7 +55,9 @@ def build_parts():
     a = fstlib.encode_determinize_minimize(p['L_LOH'] * p['G'])
     ad = fstlib.encode_determinize_minimize(a * doubling(sym))
     ad_uncapped = fstlib.encode_determinize_minimize(a * doubling(sym, capped=False))
-    return {"L_LOH": p['L_LOH'], 'G': p['G'], 'A': a, 'AD': ad, 'AD_UNCAPPED': ad_uncapped}, sym
+    return {"L_LOH": p['L_LOH'], 'G': p['G'], 'A': a, 'AD': ad, 'AD_UNCAPPED': ad_uncapped,
+            'S': medicc.create_1step_x2_gain_fst(sym),
+            'S_UNCAPPED': medicc.create_1step_x2_gain_fst(sym, capped=False)}, sym
 
 def export(name, f, sym):
     """One text block. Breadth-first state numbering from the start state

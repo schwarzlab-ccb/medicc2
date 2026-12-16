@@ -19,17 +19,22 @@ _library = None
 class ModelConfig:
     """Selects the model. Frozen, so it can be hashed and sent to worker processes.
 
-    ''no_wgd'' restricts the model to A (losses followed by gains, no WGD).
+    ''no_wgd'' excludes whole-genome doubling, retaining local events.
     ''total_copy_numbers'' only states the data mode; the model is the same
     ''capped_wgd'' True: a WGD maps c -> min(2c, 8) (default). False: a WGD maps
     0..4 -> 0, 2, 4, 6, 8 and is impossible while any copy number is 5..8.
+    ''x2_gain'' True (expert option): on top of the +1 gain there is an alternative x2 gain, the same
+    interval event as a +1 gain (one chromosome, cost 1) that doubles every copy number inside
+    (c -> 2c, capped like the WGD). Up to two x2 gains can cover a segment between WGDs, with
+    losses and +1 gains before, between and after them (B = A S A S A instead of A).
     """
     total_copy_numbers: bool = False
     no_wgd: bool = False
     capped_wgd: bool = True
+    x2_gain: bool = False
 
     def __post_init__(self):
-        for name in ('total_copy_numbers', 'no_wgd', 'capped_wgd'):
+        for name in ('total_copy_numbers', 'no_wgd', 'capped_wgd', 'x2_gain'):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
 
@@ -55,6 +60,7 @@ def library():
     signatures = { # (return type, [argument type])
         'am_error': (s, []),
         'fstengine_load': (p, [s, i, i]),
+        'fstengine_load_with_passes': (p, [s, i, i, i]),
         'am_free': (None, [p]),
         'am_string': (p, [s]),
         'am_drop': (None, [p]),
@@ -113,8 +119,8 @@ class Model:
             raise TypeError("config must be a medicc.fstengine.ModelConfig.")
         self.handle = None
         self.lib = library()
-        self.handle = self.lib.fstengine_load(PARTS_FILE.encode(), self.config.no_wgd,
-                                             self.config.capped_wgd)
+        self.handle = self.lib.fstengine_load_with_passes(
+            PARTS_FILE.encode(), self.config.no_wgd, self.config.capped_wgd, self.config.x2_gain)
         if not self.handle:
             raise RuntimeError(self.lib.am_error().decode())
 
@@ -204,7 +210,8 @@ class Model:
 
         Returns:
             tuple: (score, stages) where stages is a list of dicts with the keys
-            'type' ('loss', 'gain' or 'wgd'), 'before' and 'after' (profiles).
+            'type' ('loss', 'gain', 'wgd', or 'gain_x2' with x2_gain), 'before' and 'after'
+            (profiles).
 
         Raises:
             RuntimeError: If no finite history exists.

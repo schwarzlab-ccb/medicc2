@@ -27,6 +27,7 @@
 #include "astar.hpp"
 #include "search.hpp"
 #include "bounds.hpp"
+#include "pass_messages.hpp"
 
 
 
@@ -106,8 +107,14 @@ static Message join(Model &m, const Message &l, const Message &r) {
             double room = best - total - remaining;
             // Every chromosome costs >= 0, so this one may use at most best - total
             // search() keeps states equal to the cap, so ties survive
-            auto graph = make_graph(m, parts[i].first, parts[i].second, k, j, false);
-            auto result = search(*graph, room, true);
+            Search result;
+            if (m.x2_gain)
+                result = passes::messages(m, parts[i].first, parts[i].second, k, j, false,
+                                          room, true);
+            else {
+                auto graph = make_graph(m, parts[i].first, parts[i].second, k, j, false);
+                result = search(*graph, room, true);
+            }
             if (!std::isfinite(result.cost)) {
                 feasible = false;
                 break;
@@ -157,8 +164,14 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
                 feasible = false;
                 break;
             }
-            auto graph = make_graph(m, parts[i].first, parts[i].second, 0, branch, true);
-            auto result = search(*graph, best - total - remaining, true);
+            Search result;
+            if (m.x2_gain)
+                result = passes::messages(m, parts[i].first, parts[i].second, 0, branch, true,
+                                          best - total - remaining, false);
+            else {
+                auto graph = make_graph(m, parts[i].first, parts[i].second, 0, branch, true);
+                result = search(*graph, best - total - remaining, true);
+            }
             if (!std::isfinite(result.cost)) {
                 feasible = false;
                 break;

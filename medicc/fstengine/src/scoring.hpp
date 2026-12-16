@@ -11,6 +11,7 @@
 #include "pair_filter.hpp" // make_pair_graph
 #include "search.hpp"
 #include "messages.hpp"
+#include "passes.hpp"
 #include "bounds.hpp"
 
 // Scalar scores: score() is join()/resolve() on two single profiles, keeping only the cost.
@@ -57,7 +58,12 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     if (known != m.chromosome_scores.end())
         return known->second;
     double value;
-    if (!directed) {
+    if (m.x2_gain && directed) {
+        value = passes::directed(m, x, y, j, cap);
+    } else if (m.x2_gain) {
+        value = passes::messages(m, {linear(x),0,int(x.size())}, {linear(y),0,int(y.size())},
+                                 k, j, false, cap, false, false).cost;
+    } else if (!directed) {
         // Pairs A* on the filtered pair graph (pair_filter.hpp). The filter reads the cap from graph.budget
         // which search() lowers whenever it finds a cheaper answer
         auto graph = make_pair_graph(m, x, y, k, j, cap);
@@ -114,11 +120,12 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
                     bounds[i].lower[branch] = bounds[i].upper[branch] = known;
                     continue;
                 }
-                double lower = directed ? 0 : lower_bound_with_wgd(a, b, branch),
+                double lower = directed ? lower_bound_directed(a, b, j, bound_tables(m, true))
+                                        : lower_bound_with_wgd(a, b, branch, bound_tables(m)),
                        upper = upper_bound_with_wgd(a, b, k, j, directed, m.capped_wgd);
                 bounds[i].lower[branch] = lower;
                 bounds[i].upper[branch] = upper;
-                if (lower == upper)
+                if (lower == upper && std::isfinite(lower))
                     cache_score(m, score_key(a, b, k, j, directed), lower);
             }
     }

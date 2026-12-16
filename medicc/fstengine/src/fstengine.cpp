@@ -1,7 +1,8 @@
 // fstengine: the C interface used by medicc/fstengine/model.py (ctypes)
 // The model is P = A + ADA + ADADA with A = L_LOH o G and the capped doubling D(c) = min(2c, 8)
 // (or, with capped_wgd = false, the uncapped D(c) = 2c defined only for c <= 4);
-// each WGD costs 1. All headers are included here once: one translation unit, one OpenFST build.
+// each WGD costs 1. With x2_gain, replace each A by B = A S A S A.
+// All headers are included here once: one translation unit, one OpenFST build.
 // C functions never throw (an exception must not cross into C / Python): on an error they store
 // the text in 'error' (thread_local, fst_operations.hpp) and return nullptr or -1; am_error()
 // then returns that text.
@@ -25,11 +26,13 @@
 // weights (INF = not final), then narcs lines "source ilabel olabel weight target".
 // File labels are 0..8 and X = 9; the engine adds 1 because label 0 is epsilon in OpenFST.
 // Keep A and AD for scoring, and L_LOH and G for event histories.
-static Model load_model(const char *path, bool capped_wgd) {
+static Model load_model(const char *path, bool capped_wgd, bool x2_gain) {
     std::ifstream in(path);
     if (!in)
         throw std::runtime_error(std::string("Cannot open model file ") + path);
     Model m;
+    Vec segment;
+    m.x2_gain = x2_gain;
     m.capped_wgd = capped_wgd;
     std::string name;
     int n, start, narcs;
@@ -64,6 +67,8 @@ static Model load_model(const char *path, bool capped_wgd) {
             m.loss = std::move(f);
         else if (name == "G")
             m.gain = std::move(f);
+        else if (name == (capped_wgd ? "S" : "S_UNCAPPED"))
+            segment = std::move(f);
     }
     if (m.a.NumStates() == 0 || m.ad.NumStates() == 0)
         throw std::runtime_error("Model file has no A or AD");
@@ -83,6 +88,8 @@ static Model load_model(const char *path, bool capped_wgd) {
     for (int cn = 0; cn <= (capped_wgd ? 8 : 4); ++cn)
         m.doubling.AddArc(state, Arc(cn + 1, std::min(2 * cn, 8) + 1, W::One(), state));
     m.doubling.AddArc(state, Arc(label('X'), label('X'), W::One(), state));
+    if (m.x2_gain)
+        m.passes = std::make_shared<passes::Primitives>(m.loss, m.gain, segment, m.doubling);
     // a_even: the states of A, but only the arcs that read an even copy number or X
     // (label = CN + 1, X = 10)
     for (int q = 0; q < m.a.NumStates(); ++q)
@@ -104,17 +111,21 @@ const char *am_error() {
     return error.c_str();
 }
 
-// Load the model; no_wgd != 0 restricts it to A (no WGD at all);
+// no_wgd disables whole-genome doubling while preserving local events.
 // capped_wgd == 0 uses the uncapped doubling (only copy numbers 0..4 can be doubled)
-void *fstengine_load(const char *path, int no_wgd, int capped_wgd) {
+void *fstengine_load_with_passes(const char *path, int no_wgd, int capped_wgd, int x2_gain) {
     try {
-        auto m = std::make_unique<Model>(load_model(path, capped_wgd != 0));
+        auto m = std::make_unique<Model>(load_model(path, capped_wgd != 0, x2_gain != 0));
         m->max_wgds = no_wgd ? 0 : 2;
         return m.release();
     } catch (const std::exception &e) {
         error = e.what();
         return nullptr;
     }
+}
+// Preserve the existing C ABI for callers of the stock model.
+void *fstengine_load(const char *path, int no_wgd, int capped_wgd = 1) {
+    return fstengine_load_with_passes(path, no_wgd, capped_wgd, 0);
 }
 void am_free(void *m) {
     delete static_cast<Model *>(m);

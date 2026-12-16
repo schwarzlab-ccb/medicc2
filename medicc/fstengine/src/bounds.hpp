@@ -4,6 +4,8 @@
 // at segment boundaries (tables in chromosome_constants.hpp, made by tools/generate_chromosome_bound.py).
 // The tables are for the capped doubling; they stay admissible for the uncapped one, whose
 // histories are a subset of the capped histories at the same cost.
+// The model with x2 gains (B = A S A S A) has its own tables (END_PASSES, EDGE_PASSES): its
+// histories can be cheaper, so the stock tables are not lower bounds for it.
 // Branches are the 3x3 combinations of WGD counts on the two sides of a join or pair score.
 
 #include <algorithm>
@@ -18,6 +20,23 @@
 #include "fst_operations.hpp"
 #include "search.hpp"
 #include "chromosome_constants.hpp"
+
+// end / edge: a pair of branches from a common ancestor, row 3 * k + j (9 rows).
+// directed = true: one branch parent -> child, row = its number of WGDs (3 rows), index
+// parent state * 81 + child state; 255 = the branch is impossible.
+struct BoundTables {
+    const unsigned char (*end)[9 * 9];
+    const unsigned char (*edge)[81 * 81];
+};
+static BoundTables bound_tables(const Model &m, bool directed = false) {
+    if (directed)
+        return m.x2_gain
+            ? BoundTables{chromosome_bound::END_DIRECTED_PASSES, chromosome_bound::EDGE_DIRECTED_PASSES}
+            : BoundTables{chromosome_bound::END_DIRECTED, chromosome_bound::EDGE_DIRECTED};
+    if (m.x2_gain)
+        return {chromosome_bound::END_PASSES, chromosome_bound::EDGE_PASSES};
+    return {chromosome_bound::END, chromosome_bound::EDGE};
+}
 
 // "K" or "D", the WGD counts, then the two strings. K(x,y) with (k,j) equals K(y,x) with
 // (j, k), so undirected keys are stored in one order only: x <= y.
@@ -153,7 +172,8 @@ static double upper_bound_with_wgd(const std::string &x, const std::string &y, i
     return std::min(best, upper_bound_doubled(ancestor, k, x, capped)
         + upper_bound_doubled(ancestor, j, y, capped));
 }
-static double lower_bound_with_wgd(const std::string &x, const std::string &y, int branch) {
+static double lower_bound_with_wgd(const std::string &x, const std::string &y, int branch,
+                                   const BoundTables &tables) {
     // A single path through the boundary relaxation; no graph search needed
     // We are counting per breakpoint at least how many events needs to happen
     // Because there are two breakpoints per event, we need to divide by 2
@@ -163,11 +183,40 @@ static double lower_bound_with_wgd(const std::string &x, const std::string &y, i
     for (size_t i = 0; i < x.size(); ++i) {
         int u = x[i] - '0', v = y[i] - '0', state = 9 * u + v;
         total += previous < 0
-                    ? chromosome_bound::END[branch][state]
-                    : chromosome_bound::EDGE[branch][(previous / 9 * 9 + u) * 81 + previous % 9 * 9 + v];
+                    ? tables.end[branch][state]
+                    : tables.edge[branch][(previous / 9 * 9 + u) * 81 + previous % 9 * 9 + v];
         previous = state;
     }
-    return (total + chromosome_bound::END[branch][previous] + 1) / 2;
+    return (total + tables.end[branch][previous] + 1) / 2;
+}
+// The directed model, one chromosome (no X), parent x -> child y with j WGDs: the fewest event
+// boundaries at every segment boundary. out[t]: the boundary before column t; out[0] is the
+// chromosome start, out[n] its end. Empty: the branch is impossible (e.g. 0 -> 1).
+static std::vector<int> directed_boundaries(const std::string &x, const std::string &y, int j,
+                                            const BoundTables &tables) {
+    std::vector<int> out(x.size() + 1, 0);
+    if (x.empty())
+        return out;
+    int previous = -1;
+    for (size_t i = 0; i < x.size(); ++i) {
+        int u = x[i] - '0', v = y[i] - '0', state = 9 * u + v;
+        out[i] = previous < 0
+                    ? tables.end[j][state]
+                    : tables.edge[j][(previous / 9 * 9 + u) * 81 + previous % 9 * 9 + v];
+        if (out[i] == 255)
+            return {};
+        previous = state;
+    }
+    out[x.size()] = tables.end[j][previous];
+    return out;
+}
+// Every event has two boundaries: half of all boundaries, rounded up, is a lower bound of T(x, y)
+static double lower_bound_directed(const std::string &x, const std::string &y, int j,
+                                   const BoundTables &tables) {
+    auto boundaries = directed_boundaries(x, y, j, tables);
+    if (boundaries.empty())
+        return infinity;
+    return (std::accumulate(boundaries.begin(), boundaries.end(), 0) + 1) / 2;
 }
 static std::vector<int> column_masks(const Message &message) {
     // Copy number bit mask for each layer
@@ -182,8 +231,8 @@ static std::vector<int> column_masks(const Message &message) {
 }
 constexpr int X_BIT = 1 << 9; // bit 9: the column can be X
 constexpr int CN_BITS = X_BIT - 1; // bits 0..8: the column can be copy number 0..8
-static double lower_bound_message(const std::vector<int> &left,
-                                  const std::vector<int> &right, int branch) {
+static double lower_bound_message(const std::vector<int> &left, const std::vector<int> &right,
+                                  int branch, const BoundTables &tables) {
     // left:  column masks of the left message (bit c = copy number c can be there; X_BIT = X)
     // right: column masks of the right message, same form
     // Drop child correlations and nonnegative weights only for this lower bound
@@ -216,20 +265,20 @@ static double lower_bound_message(const std::vector<int> &left,
                             current.emplace_back(state, id);
                             if (i == first)
                                 graph.AddArc(0, Arc(state + 1, state + 1,
-                                    W(chromosome_bound::END[branch][state]), id));
+                                    W(tables.end[branch][state]), id));
                             else
                                 for (auto [old, source] : previous)
                                     graph.AddArc(
                                         source,
                                         Arc(state + 1, state + 1,
-                                            W(chromosome_bound::EDGE[branch][(old / 9 * 9 + x) * 81 +
-                                                                     old % 9 * 9 + y]), id));
+                                            W(tables.edge[branch][(old / 9 * 9 + x) * 81 +
+                                                                  old % 9 * 9 + y]), id));
                         }
             previous = std::move(current);
 
         }
         for (auto [state, id] : previous)
-            graph.SetFinal(id, W(chromosome_bound::END[branch][state]));
+            graph.SetFinal(id, W(tables.end[branch][state]));
         check(graph);
         double cost = fst::ShortestDistance(graph).Value();
         total += std::ceil(cost / 2);
@@ -259,8 +308,9 @@ message_bounds(Model &model, const std::vector<std::pair<Message, Message>> &par
         for (int k = 0; k <= (directed ? 0 : model.max_wgds); ++k)
             for (int j = 0; j <= model.max_wgds; ++j) {
                 int branch = 3 * k + j;
+                // directed: k = 0, so branch = j is also the row of the directed tables
                 bounds.lower[branch] =
-                    (directed ? 0 : lower_bound_message(lm, rm, branch)) + l.second + r.second;
+                    lower_bound_message(lm, rm, branch, bound_tables(model, directed)) + l.second + r.second;
                 bounds.upper[branch] =
                     upper_bound_with_wgd(l.first, r.first, k, j, directed, model.capped_wgd) + l.second + r.second;
             }
