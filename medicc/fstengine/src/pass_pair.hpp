@@ -1,94 +1,29 @@
 #pragma once
 #include "pass_messages.hpp"
 #include <unordered_set>
-#include <cstring>
+#include "pass_depth.hpp"
 
 namespace passes {
-// Relax a branch's vector of open intervals to its total depth (with
-// an overflow bucket). Keep the common parent CN at every position.
-// For each pair of neighbouring bins, find the cheapest transformation
-// conditional on those two depths and the input and output symbols.
-// Consecutive pairs can forget which stages held the intervals. This
-// gives a lower bound, never a feasible score.
-struct DepthTable {
-    static constexpr int D = 7, N = 9 * D;
-    using Matrix = unsigned char[N][N];
-    unsigned char edge[3][9][9][N][N];
-    unsigned char single[3][9][9][D];
-
-    explicit DepthTable(const Primitives &p) {
-        // Relax the start rules at zero by taking any stage depth that
-        // occurs on an arc with this input, regardless of its predecessor.
-        std::vector<std::pair<int, int>> steps[3][9];
-        for (int h = 0; h < 3; ++h)
-            for (int x = 0; x < 9; ++x)
-                for (int q = 0; q <= bits[h]; ++q)
-                    for (auto t : p.table[h][q][x]) {
-                        auto &s = steps[h][x];
-                        auto item = std::make_pair(t.value, t.depth);
-                        if (std::find(s.begin(), s.end(), item) == s.end()) s.push_back(item);
-                    }
-        std::memset(single, 255, sizeof single);
-        for (int a = 0; a < 9; ++a)
-            for (int b = 0; b < 9; ++b) {
-                Matrix buf[2];
-                std::memset(buf[0], 255, sizeof buf[0]);
-                buf[0][a * D][b * D] = 0;
-                for (int h = 0; h < 3 * stages; ++h) {
-                    auto &cur = buf[h & 1], &next = buf[1 - (h & 1)];
-                    std::memset(next, 255, sizeof next);
-                    int op = h % stages % 3;
-                    for (int u = 0; u < N; ++u)
-                        for (int v = 0; v < N; ++v) {
-                            int cost = cur[u][v];
-                            if (cost == 255) continue;
-                            int x = u / D, y = v / D;
-                            if (h && h % stages == 0) {
-                                x = p.doubled[x];
-                                y = p.doubled[y];
-                            }
-                            if (x < 0 || y < 0) continue;
-                            for (auto [r, l] : steps[op][x])
-                                for (auto [s, t] : steps[op][y]) {
-                                    auto &dst = next[r * D + std::min(D - 1, u % D + l)]
-                                                    [s * D + std::min(D - 1, v % D + t)];
-                                    dst = std::min<int>(dst, cost + std::abs(l - t));
-                                }
-                        }
-                    if ((h + 1) % stages == 0) {
-                        int j = h / stages;
-                        std::memcpy(edge[j][a][b], next, sizeof next);
-                        if (a == b)
-                            for (int u = 0; u < N; ++u)
-                                if (!next[u][u]) single[j][a][u / D][u % D] = u % D;
-                    }
-                }
-            }
-    }
-};
-
-inline const DepthTable &depth_table(const Primitives &p) {
-    if (p.doubled[8] < 0) {
-        static const DepthTable uncapped(p);
-        return uncapped;
-    }
-    static const DepthTable capped(p);
-    return capped;
-}
-
-constexpr int D = DepthTable::D;
-struct Estimate {
+// Small chromosomes only need the scalar depth table. The wider
+// table is built lazily, once per cap mode, for more difficult pairs.
+template <class Table> struct Estimate {
+    static constexpr int D = Table::levels;
     int tail[9][D][D];
+    // The coarse tail is sufficient for the parity test. Keep the
+    // stronger, marked cost for checking a concrete pair of keys.
+    int marked[Table::marked ? 9 : 1][Table::marked ? Table::D : 1][Table::marked ? Table::D : 1];
     int low[9], best;
 };
 struct Label {
     int z, a, b, cost;
 };
 
-inline std::vector<Estimate> estimates(const Primitives &parts, const std::string &x, const std::string &y,
-                                       int k, int j) {
-    auto &t = depth_table(parts);
-    std::vector<Estimate> suffix(x.size());
+template <class Table>
+inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std::string &x,
+                                              const std::string &y, int k, int j, double cap) {
+    auto &t = depth_table<Table>(parts);
+    constexpr int D = Table::levels, N = Table::D;
+    std::vector<Estimate<Table>> suffix(x.size());
     std::vector<Label> next, here;
     for (int i = int(x.size()) - 1; i >= 0; --i) {
         auto &s = suffix[i];
@@ -97,26 +32,38 @@ inline std::vector<Estimate> estimates(const Primitives &parts, const std::strin
         int u = x[i] - '0', v = y[i] - '0';
         for (int z = 0; z < 9; ++z) {
             s.low[z] = INF;
-            for (int a = 0; a < D; ++a)
-                for (int b = 0; b < D; ++b) {
-                    int &best = s.tail[z][a][b];
-                    best = INF;
-                    if (t.single[k][z][u][a] == 255 || t.single[j][z][v][b] == 255) continue;
+            for (auto &row : s.tail[z])
+                std::fill_n(row, D, INF);
+            if constexpr (Table::marked)
+                for (auto &row : s.marked[z])
+                    std::fill_n(row, N, INF);
+            for (int a = 0; a < N; ++a) {
+                if (t.single[k][z][u][a] == 255) continue;
+                for (int b = 0; b < N; ++b) {
+                    int depth = a % D + b % D;
+                    if (depth > cap || t.single[j][z][v][b] == 255) continue;
+                    int best = INF;
                     if (i + 1 == int(x.size()))
-                        best = a + b;
-                    else {
-                        for (auto q : next) {
+                        best = depth;
+                    else
+                        for (const auto &q : next) {
                             if (q.cost >= best) break;
-                            int da = t.edge[k][z][q.z][u * D + a][(x[i + 1] - '0') * D + q.a];
-                            int db = t.edge[j][z][q.z][v * D + b][(y[i + 1] - '0') * D + q.b];
+                            int da = t.edge[k][z][q.z][u * N + a][q.a];
+                            int db = t.edge[j][z][q.z][v * N + b][q.b];
                             best = std::min(best, q.cost + da + db);
-                            if (best == a + b) break;
+                            if (best == depth) break;
                         }
-                    }
-                    here.push_back({z, a, b, best});
+                    // At least depth openings precede this cut. Omit a
+                    // label only if no budget in this call can reach it.
+                    if (best == INF || best + depth > 2 * cap) continue;
+                    if constexpr (Table::marked) s.marked[z][a][b] = best;
+                    auto &relaxed = s.tail[z][a % D][b % D];
+                    relaxed = std::min(relaxed, best);
+                    here.push_back({z, u * N + a, v * N + b, best});
                     s.low[z] = std::min(s.low[z], best);
-                    s.best = std::min(s.best, best);
                 }
+            }
+            s.best = std::min(s.best, s.low[z]);
         }
         std::sort(here.begin(), here.end(), [](auto p, auto q) { return p.cost < q.cost; });
         next.swap(here);
@@ -124,6 +71,43 @@ inline std::vector<Estimate> estimates(const Primitives &parts, const std::strin
     return suffix;
 }
 
+// Evaluate the same projection on a single feasible history. Only the
+// last WGD and the local doublings after it determine the saturation bit.
+inline int marked_depth(const Primitives &p, const Key &key, int k, int z, int depth) {
+    bool hit = false;
+    for (int h = 0; h < (k + 1) * stages; ++h) {
+        if (h && !(h % stages)) {
+            z = p.doubled[z];
+            hit = (z == 8);
+        }
+        int a = active(key, h);
+        if (!a || !z) continue;
+        switch (h % stages % 3) {
+        case 0:
+            z = std::max(0, z - a);
+            break;
+        case 1:
+            z += a;
+            break;
+        case 2:
+            z = p.doubled[z];
+            if (z == 8) hit = true;
+            break;
+        }
+    }
+    constexpr int levels = PlateauTable::levels;
+    return std::min(depth, levels - 1) + (hit ? levels : 0);
+}
+
+// A positive chromosome never passes through zero. Cancel simultaneous
+// L and G in an A by taking the positive/negative parts of G - L.
+// The total boundary variation of that difference cannot increase.
+inline bool canonical_gains(const Key &key) {
+    constexpr uint64_t first = 0x000100010001ULL;
+    for (auto w : key)
+        if (w & (w >> 8) & first) return false;
+    return true;
+}
 struct PairState {
     Key a, b;
     int cost, depth, rank;
@@ -141,7 +125,9 @@ using Frontier = std::vector<PairState>;
 // Even if every change closes an active interval, an arm with depth
 // h cannot get below |h-delta| after delta boundaries (and depth has
 // fixed parity). Check whether any projected endpoint can still fit.
-inline bool allows(const Estimate &t, int z, int da, int db, int l, int r, int room) {
+template <class Table>
+inline bool allows(const Estimate<Table> &t, int z, int da, int db, int l, int r, int room) {
+    constexpr int D = Table::levels;
     for (int a = std::abs(da - l); a <= da + l; a += 2) {
         for (int b = std::abs(db - r); b <= db + r; b += 2) {
             if (t.tail[z][std::min(D - 1, a)][std::min(D - 1, b)] <= room) return true;
@@ -156,14 +142,29 @@ struct PairBin {
     Bin left, right;
     int best;
 };
+
+enum class Witness { Full, FinalUnits, LocalDoublings };
+// Restricting the optional witness search to fewer stages can find
+// solutions that would otherwise be crowded out by equivalent choices.
+// These masks keep the last L,G in each B and optionally the two S passes.
+inline bool witness_stages(const Key &key, Witness mode) {
+    if (mode == Witness::Full) return true;
+    uint64_t discard = mode == Witness::FinalUnits ? 0xffffffffULL : 0x7fff7fffULL;
+    return !((key[0] | key[1] | key[2]) & discard);
+}
+
 // All costs inside the search count interval boundaries. Expand the
 // smaller frontier, using the opposite direction's relaxed costs at
 // that position. Equal keys have the same continuation costs. A
 // cheaper state also dominates any state it can match by paying for
 // the differing active intervals (triangle inequality).
+template <class Table>
 inline bool pair_feasible(const Primitives &parts, const std::string &x, const std::string &y, int k, int j,
-                          int budget, int width, const std::vector<Estimate> &suffix,
-                          const std::vector<Estimate> *prefix = nullptr) {
+                          int budget, int width, const std::vector<Estimate<Table>> &suffix,
+                          const std::vector<Estimate<Table>> *prefix = nullptr,
+                          Witness mode = Witness::Full) {
+    constexpr int D = Table::levels;
+    bool positive_x = x.find('0') == std::string::npos, positive_y = y.find('0') == std::string::npos;
     Frontier f[2] = {{PairState{}}, {PairState{}}}, after;
     std::unordered_set<PairState, PairHash> seen;
     std::vector<PairBin> bins;
@@ -193,7 +194,7 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
         if (last && !prefix) return false;
         after.clear();
         seen.clear();
-        if (width) upper = std::min(upper, lower + 2);
+        if (width && mode == Witness::Full) upper = std::min(upper, lower + 2);
         for (int d = lower; d <= upper; ++d) {
             size_t cheaper = after.size();
             for (size_t r = 0; r < before.size() && before[r].cost <= d; ++r) {
@@ -210,11 +211,34 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
                                 !allows(t, z, left_depth, q.depth - left_depth, a, delta - a, 2 * budget - d))
                                 continue;
                             bool stop = bin.left.each(z, a, [&](const Key &lhs) {
+                                if (!witness_stages(lhs, mode)) return false;
+                                // Low bits of the first L and G count fields
+                                // indicate any initial loss or gain. With a
+                                // free ancestor, a positive arm never needs a
+                                // first gain. If only one arm is positive we
+                                // can make its entire first A the identity.
+                                // See tools/segmental_passes.md for the TV proof.
+                                if (positive_x && (!canonical_gains(lhs) || (lhs[0] & 256) ||
+                                                   (!positive_y && (lhs[0] & 1))))
+                                    return false;
                                 return bin.right.each(z, delta - a, [&](const Key &rhs) {
+                                    if (!witness_stages(rhs, mode)) return false;
+                                    if (positive_y && (!canonical_gains(rhs) || (rhs[0] & 256) ||
+                                                       (!positive_x && (rhs[0] & 1))))
+                                        return false;
+                                    // Lower the free ancestor instead of
+                                    // paying for initial losses on both arms.
+                                    if (lhs[0] & rhs[0] & 1) return false;
                                     int da = distance(lhs, {}), db = distance(rhs, {});
                                     int estimate = std::max(
                                         da + db, t.tail[z][std::min(D - 1, da)][std::min(D - 1, db)]);
                                     if (d + estimate > 2 * budget) return false;
+                                    if constexpr (Table::marked) {
+                                        int sa = marked_depth(parts, lhs, k, z, da),
+                                            sb = marked_depth(parts, rhs, j, z, db);
+                                        estimate = std::max(estimate, t.marked[z][sa][sb]);
+                                        if (d + estimate > 2 * budget) return false;
+                                    }
                                     PairState cand{lhs, rhs, d, da + db, d + estimate};
                                     if (!seen.insert(cand).second) return false;
                                     if (last) {
@@ -298,6 +322,38 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
 // charges the same boundaries: changes across zero runs are moved to
 // the next informative bin. When two frontiers meet, the Hamming
 // distance of their unary keys charges the outstanding boundaries.
+template <class Table>
+inline double search_pair(const Primitives &parts, const std::string &x, const std::string &y, int k, int j,
+                          double cap) {
+    constexpr int D = Table::levels;
+    auto suffix = estimates<Table>(parts, x, y, k, j, cap);
+    int low = INF;
+    for (int z = 0; z <= 8; ++z)
+        for (int a = 0; a < D; ++a)
+            for (int b = 0; b < D; ++b)
+                low = std::min(low, a + b + suffix.front().tail[z][a][b]);
+    std::vector<Estimate<Table>> rev;
+    auto px = std::string(x.rbegin(), x.rend()), py = std::string(y.rbegin(), y.rend());
+    for (int budget = (low + 1) / 2; budget <= cap; ++budget) {
+        if (budget >= 4) {
+            if (pair_feasible(parts, x, y, k, j, budget, 16, suffix)) return budget;
+            if (rev.empty()) rev = estimates<Table>(parts, px, py, k, j, cap);
+            if (pair_feasible(parts, px, py, k, j, budget, 40, rev)) return budget;
+            if (pair_feasible(parts, x, y, k, j, budget, 96, suffix)) return budget;
+            if (pair_feasible(parts, px, py, k, j, budget, 160, rev)) return budget;
+            if (budget >= 6) {
+                for (auto mode : {Witness::FinalUnits, Witness::LocalDoublings})
+                    if (pair_feasible<Table>(parts, x, y, k, j, budget, 200, suffix, nullptr, mode))
+                        return budget;
+                if (pair_feasible<Table>(parts, px, py, k, j, budget, 200, rev, nullptr,
+                                         Witness::LocalDoublings))
+                    return budget;
+            }
+        }
+        if (pair_feasible(parts, x, y, k, j, budget, 0, suffix, rev.empty() ? nullptr : &rev)) return budget;
+    }
+    return infinity;
+}
 inline double pair_cost(const Model &m, const std::string &x, const std::string &y, int k, int j,
                         double cap) {
     if (cap < 0 || x.empty()) return cap < 0 ? infinity : 0.;
@@ -305,25 +361,7 @@ inline double pair_cost(const Model &m, const std::string &x, const std::string 
         return messages(m, {linear(x), 0, int(x.size())}, {linear(y), 0, int(y.size())}, k, j, false, cap,
                         false, false)
             .cost;
-    auto suffix = estimates(*m.passes, x, y, k, j);
-    int low = INF;
-    for (int z = 0; z <= 8; ++z)
-        for (int a = 0; a < D; ++a)
-            for (int b = 0; b < D; ++b)
-                low = std::min(low, a + b + suffix.front().tail[z][a][b]);
-    std::vector<Estimate> rev;
-    auto px = std::string(x.rbegin(), x.rend()), py = std::string(y.rbegin(), y.rend());
-    for (int budget = (low + 1) / 2; budget <= cap; ++budget) {
-        if (budget >= 4) {
-            if (pair_feasible(*m.passes, x, y, k, j, budget, 16, suffix)) return budget;
-            if (rev.empty()) rev = estimates(*m.passes, px, py, k, j);
-            if (pair_feasible(*m.passes, px, py, k, j, budget, 40, rev)) return budget;
-            if (pair_feasible(*m.passes, x, y, k, j, budget, 96, suffix)) return budget;
-            if (pair_feasible(*m.passes, px, py, k, j, budget, 160, rev)) return budget;
-        }
-        if (pair_feasible(*m.passes, x, y, k, j, budget, 0, suffix, rev.empty() ? nullptr : &rev))
-            return budget;
-    }
-    return infinity;
+    if (x.size() >= 12 && cap >= 7) return search_pair<PlateauTable>(*m.passes, x, y, k, j, cap);
+    return search_pair<DepthTable>(*m.passes, x, y, k, j, cap);
 }
 } // namespace passes

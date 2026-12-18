@@ -738,6 +738,53 @@ def test_passes_treebench_chromosome():
         assert model.score(x + 'X' + y, y + 'X' + x) == 12
 
 
+@pytest.mark.parametrize('capped', [True, False])
+def test_passes_repeated_columns_preserve_parent_breakpoints(capped):
+    # The two observed children are constant inside this run. The parent
+    # can still change at any of thirteen positions in an optimal history.
+    with Model(ModelConfig(x2_gain=True, capped_wgd=capped, no_wgd=True)) as model:
+        left = model.string('2' + '1' * 12 + '24')
+        right = model.string('4' + '2' * 12 + '32')
+        joined = model.join(left, right)
+        assert joined.offset == 3
+        for i in range(13):
+            parent = '2' + '1' * i + '2' * (12 - i) + '32'
+            assert model.resolve(parent, joined) == (parent, 3)
+        joined.close()
+        left.close()
+        right.close()
+
+
+def test_passes_treebench_high_rate_histories():
+    # Allele B, chromosome 1 of leaf_167 in the 250-tip Poisson(8) run.
+    # Forced scores include the genome-wide charge for each doubling.
+    y = '202123212023202468686865687867676'
+    x = '1' * len(y)
+    with Model(ModelConfig(x2_gain=True)) as model:
+        assert model.branch_score(x, y) == (18, 0)
+        for n, score in enumerate([18, 18, 19]):
+            cost, path = model.history(x, y, branch_score=(score, n))
+            assert cost == score
+            assert sum(step['type'] == 'wgd' for step in path) == n
+            previous = x
+            for step in path:
+                assert step['before'] == previous
+                previous = step['after']
+            assert previous == y
+
+
+def test_passes_pair_plateaus_and_common_zeros():
+    # The original unrestricted pair search found 10 events for this
+    # Poisson(5) chromosome. Insert shared zeros within and between runs.
+    x, y = '12333334343435554222', '33343433333336466323'
+    with Model(ModelConfig(x2_gain=True, no_wgd=True)) as model:
+        assert model.score(x, y) == 10
+        model.clear()
+        assert model.score('0'.join(x), '0'.join(y)) == 10
+        model.clear()
+        assert model.score(y[::-1] + 'X0', x[::-1] + 'X0') == 10
+
+
 def test_passes_intervals():
     s = medicc.create_symbol_table(8, 'X')
     one = medicc.create_1step_x2_gain_fst(s)

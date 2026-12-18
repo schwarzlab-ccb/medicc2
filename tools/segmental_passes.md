@@ -50,19 +50,66 @@ choices. Run `pytest medicc/test_fstengine.py` with the built library and fstlib
 The distance matrix only needs the cost of the best common ancestor. For
 each chromosome and fixed pair of WGD counts, `medicc/fstengine/src/pass_pair.hpp` computes
 a lower bound on that cost. It keeps the parent CN and the total open
-interval count on each arm. The last count bucket includes every depth
-of six or more. At each boundary the bound may choose a new assignment of
+interval count on each arm. The small table groups depths of six or more.
+For pairs with at least twelve compressed bins and a budget of at least
+seven, the wider table groups depths of ten or more and also records
+whether the last D or a later S reached copy number eight. With zero
+WGDs this flag records any S reaching eight. Both tables are initialized
+on first use per cap mode. At each boundary the bound may choose a new assignment of
 those counts to stages. Every real history is still represented, so this
 relaxation can only decrease the minimum. The depth buckets never limit
 the actual histories searched.
 
 The search tests integer budgets in increasing order. Small forward and
-reverse beams can establish feasibility by finding a concrete path. When
+reverse beams can establish feasibility by finding a concrete path. Extra
+attempts use just the final unit edits of each B, with or without the S
+passes. For a fixed parent the solver also tries the lower bound directly
+to avoid keeping paths that cannot afford to close the chromosome. When
 they fail, the engine searches without a beam limit before moving to the
 next budget. The two sides can meet within a chromosome because an
 interval spanning the cut pays only for the difference in active counts.
 A zero bin can carry an unchanged count across the cut. For very short
 chromosomes and small budgets the original message search is cheaper.
+
+### Reductions specific to scalar distances with a free ancestor
+
+These rules preserve the minimum for each fixed pair of WGD counts.
+They may change which parent realizes it, so they apply only to K. For a
+vector of counts along a chromosome, let TV be the sum of absolute changes
+with a zero at each end. This is twice the event cost. On zero runs, a
+carried gain or doubling can change at the next positive bin. A loss
+that reduces a bin to zero can carry excess depth until needed again.
+Moving a change through such a run to the next informative bin or the
+chromosome end never increases TV.
+
+* If both observations are zero, deleting the column cannot increase TV.
+  Reinsert it with parent zero and carry the counts on both arms to see
+  the reverse inequality. Separators always remain.
+* If an arm is positive throughout, all its intermediate CNs are positive.
+  Within any A, replace the loss and gain counts by the negative and
+  positive parts of their signed difference. The output is unchanged and
+  total TV cannot increase.
+* If both arms are positive, let u and v be their CNs after the first A.
+  Choose the pointwise maximum of u and v as the parent. The initial
+  losses are the two parts of u − v, with no initial gains. Their total
+  TV is TV(u − v), at most that of the original four count vectors.
+* If only the left arm is positive, let p be its initial gains minus
+  losses and z the old parent. Choose z + p as the new parent, so the
+  left first A is empty. With right initial counts l and g, put t = l + p.
+  Use the positive part of t as the new loss count, clipped to eight,
+  and add the negative part to g. For t ≥ 0 this preserves the post-loss
+  CN including zero. For t < 0 the original post-loss CN exceeds z + p,
+  so the extra gains restore the same positive output. Clipping is
+  nonexpansive and the two parts of t have total TV equal to TV(t).
+  The right-hand version follows by symmetry.
+* If neither arm is positive throughout, subtract the pointwise minimum
+  of the two first loss counts from both and lower the parent by that
+  amount. No shared-zero bins remain, so at least one post-loss CN is
+  positive. The resulting initial losses have total TV equal to the TV
+  of their difference. Any necessary surplus on an LOH run can be carried
+  only where the other arm has zero initial loss.
+
+### Preserving tied ancestors
 
 The ancestral up-pass still retains tied parents. Its additional pruning
 accounts for the chromosome end and for the cost of open intervals. If
@@ -71,6 +118,15 @@ transition without any interval boundary requires saturation on the
 constant arm. After reaching eight, at least `8 - CN` losses must be
 active on that arm, plus a doubling event if it has no WGD. Below this
 budget at least one boundary is required.
+
+The message bound retains the child acceptor states and projects the
+active vectors to their depths. It can skip repeated observations in
+this lower bound by the triangle inequality. The full search reuses a
+layer only when the child transitions, projected bounds, ordered active
+keys and costs are unchanged. Traceback visits each original bin. In
+particular, the parent can still change inside identical child runs.
+Excessively wide acceptors bypass the optional bound and use the exact
+search directly.
 
 The normal API seeks exact answers and has no deadline. Full traceback and
 tree reconstruction on fragmented inputs can take much longer than the

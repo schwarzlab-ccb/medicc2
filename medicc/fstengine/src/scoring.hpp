@@ -97,6 +97,10 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
             chromosomes.emplace_back();
             continue;
         }
+        // In the free-ancestor distance an aligned zero can always be
+        // restored with parent zero and both arms carrying their counts.
+        // Deleting that bin cannot increase boundary variation either.
+        if (m.x2_gain && !directed && x[i] == '0' && y[i] == '0') continue;
         auto &s = chromosomes.back();
         if (s.first.empty() || s.first.back() != x[i] || s.second.back() != y[i]) {
             s.first += x[i];

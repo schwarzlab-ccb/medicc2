@@ -8,6 +8,7 @@
 // separately once per genome. X closes everything.
 #include <array>
 #include <cstdint>
+#include <unordered_set>
 #include "types.hpp"
 #include "bounds.hpp"
 #include "search.hpp"
@@ -127,16 +128,12 @@ struct Path {
     int cost, parent;
 };
 using Layer = std::vector<Path>;
-// If the difference in boundary costs pays for EVERY difference in
-// active intervals, the cheaper state can continue for no more cost
-// (triangle inequality). A zero bin simply carries the relevant counts
-// across it, postponing the change to the next nonzero bin.
-inline bool insert(Layer &out, const Key &q, int cost, int parent) {
-    for (auto &b : out)
-        if (b.cost + distance(b.key, q) <= cost) return false;
-    out.push_back({q, cost, parent});
-    return true;
-}
+struct KeyHash {
+    size_t operator()(const Key &k) const {
+        uint64_t v = (k[0] * 741103597ULL + k[1]) * 19234301ULL + k[2];
+        return v ^ (v >> 33);
+    }
+};
 
 // All costs on entry/return in events, excluding the WGD charge.
 // Positive width finds feasible upper bounds only. Width zero proves a
@@ -145,6 +142,7 @@ inline int directed_run(const Primitives &parts, const std::string &x, const std
                         int j, int limit, const std::vector<int> &suffix, int width,
                         std::vector<Key> *trace, long long *work = nullptr) {
     Layer nodes{{{}, 0, -1}}, next;
+    std::unordered_set<Key, KeyHash> seen;
     std::vector<Layer> steps;
     std::vector<Bin> bins;
     for (int i = 0; i < int(x.size()); ++i) {
@@ -162,16 +160,41 @@ inline int directed_run(const Primitives &parts, const std::string &x, const std
         if (lower > upper) return INF;
         if (width) upper = std::min(upper, lower + 2);
         next.clear();
+        seen.clear();
         // Costs arrive in increasing order. The final bin needs one optimum only.
         bool done = false;
         for (int d = lower; d <= upper && !done; ++d) {
-            for (size_t r = 0; r < nodes.size(); ++r) {
+            const size_t cheaper = next.size();
+            for (size_t r = 0; r < nodes.size() && nodes[r].cost <= d; ++r) {
                 const auto &bin = bins[r];
                 int delta = d - nodes[r].cost;
                 if (bin.tail[0][source] >= unreachable || delta < bin.tail[0][source]) continue;
+                // The unchanged key dominates all edits when it emits this bin.
+                if (delta && !bin.tail[0][source]) continue;
+                // Even if every boundary closes an interval, the new depth
+                // is at least delta minus the old depth. It must close by X.
+                if (!last && d > limit + (nodes[r].cost + distance(nodes[r].key, {})) / 2) continue;
                 done = bin.each(source, delta, [&](const Key &key) {
                     if (work && (*work -= 1 + int(next.size() / 16)) < 0) return true;
-                    if (!insert(next, key, d, int(r))) return false;
+                    if (!last) {
+                        if (d + distance(key, {}) > 2 * limit) return false;
+                        // At equal cost only identical keys dominate. Large layers
+                        // often have tens of thousands of keys at the same cost.
+                        const bool hashed = next.size() >= 32;
+                        if (hashed) {
+                            if (seen.empty())
+                                for (const auto &node : next) seen.insert(node.key);
+                            if (seen.count(key)) return false;
+                        }
+                        // A cheaper state can imitate the remaining counts by
+                        // paying the key distance. Across a zero it can defer
+                        // each change until the next nonzero bin.
+                        size_t n = hashed ? cheaper : next.size();
+                        for (size_t h = 0; h < n; ++h)
+                            if (next[h].cost + distance(next[h].key, key) <= d) return false;
+                        if (hashed) seen.insert(key);
+                    }
+                    next.push_back({key, d, int(r)});
                     return last || (width && int(next.size()) == width);
                 });
                 if (done) break;
@@ -267,6 +290,13 @@ inline double directed(const Model &m, const std::string &x, const std::string &
     // optimality. Only search strictly cheaper distances afterwards.
     int candidate = directed_run(*m.passes, x, y, j, upper, suffix, 12, trace);
     upper = std::min(upper, candidate - 1);
+    // A generous ceiling can fill a short beam with paths which cannot
+    // afford the chromosome end. Retry at the lower bound. If a concrete
+    // history fits, its score is exact. Failure still needs an exact search.
+    if (x.size() >= 6 && lower <= upper) {
+        int witness = directed_run(*m.passes, x, y, j, lower, suffix, 16, trace);
+        if (witness != INF) return witness;
+    }
     if (j == 0 && !trace && x.size() >= 8 && lower <= upper) {
         int result = single_block(*m.passes, x, y, upper, suffix);
         if (result != INF) return result;

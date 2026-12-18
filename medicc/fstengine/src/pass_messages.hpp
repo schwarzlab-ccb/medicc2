@@ -1,5 +1,6 @@
 #pragma once
-#include "passes.hpp"
+#include "pass_message_bounds.hpp"
+#include <map>
 
 namespace passes {
 // Walk the two child acceptors in lockstep. Each branch has its own ASASA
@@ -8,13 +9,13 @@ namespace passes {
 struct Entry {
     int l, r, cost;
     Key a, b;
-    std::vector<std::pair<int,int>> incoming;
+    std::vector<std::pair<int, int>> incoming;
 };
 using Entries = std::vector<Entry>;
 
-inline void remember(Entries &out, int l, int r, int cost, const Key &a, const Key &b,
-                     int source, int symbol, bool ties) {
-    std::pair<int,int> edge{source, symbol};
+inline void remember(Entries &out, int l, int r, int cost, const Key &a, const Key &b, int source, int symbol,
+                     bool ties) {
+    std::pair<int, int> edge{source, symbol};
     for (auto &t : out) {
         if (l != t.l || r != t.r) continue;
         int penalty = distance(t.a, a) + distance(t.b, b);
@@ -88,6 +89,96 @@ inline std::vector<Boundary> remaining(const std::vector<int> &lm, const std::ve
     return bounds;
 }
 
+inline int repeat(const RunLayers &l, const RunLayers &r, const Entries &before, Entries &after,
+                  const std::vector<int> &suffix, const std::vector<int> &lm, int i,
+                  const MessageBounds *projected) {
+    if (i + 2 >= int(lm.size()) || before.size() != after.size() || lm[i] == X_BIT) return i;
+    for (size_t t = 0; t < before.size(); ++t) {
+        const auto &a = before[t], &b = after[t];
+        if (l.rank[a.l] != l.rank[b.l] || r.rank[a.r] != r.rank[b.r] || a.cost != b.cost || a.a != b.a ||
+            a.b != b.b)
+            return i;
+    }
+    int start = i;
+    while (i + 2 < int(lm.size()) && lm[i + 2] != X_BIT && suffix[i + 1] == suffix[start] &&
+           (!projected || projected->index[i + 1] == projected->index[start]) && l.same(start, i + 1) &&
+           r.same(start, i + 1))
+        ++i;
+    if (i > start)
+        for (auto &q : after) {
+            q.l = l.ls.states[i + 1][l.rank[q.l]];
+            q.r = r.ls.states[i + 1][r.rank[q.r]];
+        }
+    return i;
+}
+
+// Exact key lookup avoids a full layer scan on large tied languages.
+// Only strictly cheaper entries at the same pair of child states can
+// dominate a distinct key, as its active vectors differ by at least one.
+struct EntryKey {
+    int l, r;
+    Key a, b;
+    bool operator==(const EntryKey &x) const {
+        return l == x.l && r == x.r && a == x.a && b == x.b;
+    }
+    struct Hash {
+        size_t operator()(const EntryKey &x) const {
+            uint64_t v = uint64_t(x.l) << 32 | unsigned(x.r);
+            for (auto k : {x.a[0], x.a[1], x.a[2], x.b[0], x.b[1], x.b[2]}) v = v * 19234301ULL + k;
+            return v ^ (v >> 33);
+        }
+    };
+};
+struct EntryIndex {
+    std::unordered_map<EntryKey, int, EntryKey::Hash> exact;
+    std::unordered_map<uint64_t, std::map<int, std::vector<int>>> groups;
+    static uint64_t id(int l, int r) {
+        return uint64_t(l) << 32 | unsigned(r);
+    }
+    void add(const Entries &out, int i) {
+        const auto &t = out[i];
+        exact.emplace(EntryKey{t.l, t.r, t.a, t.b}, i);
+        groups[id(t.l, t.r)][t.cost].push_back(i);
+    }
+    void insert(Entries &out, int l, int r, int cost, const Key &a, const Key &b, int source, int symbol,
+                bool ties) {
+        if (out.size() < 40) {
+            remember(out, l, r, cost, a, b, source, symbol, ties);
+            return;
+        }
+        if (exact.empty())
+            for (int i = 0; i < int(out.size()); ++i) add(out, i);
+        std::pair<int, int> edge{source, symbol};
+        auto eq = exact.find({l, r, a, b});
+        if (eq != exact.end()) {
+            auto &t = out[eq->second];
+            if (t.cost < cost || (t.cost == cost && !ties)) return;
+            if (t.cost > cost) {
+                t.cost = cost;
+                t.incoming.clear();
+                // Earlier buckets can keep the stale index. When testing
+                // dominance the current cost is always read from the entry.
+                groups[id(l, r)][cost].push_back(eq->second);
+            }
+            if (std::find(t.incoming.begin(), t.incoming.end(), edge) == t.incoming.end())
+                t.incoming.push_back(edge);
+            return;
+        }
+        for (const auto &[c, ids] : groups[id(l, r)]) {
+            if (c >= cost) break;
+            for (int i : ids) {
+                auto &t = out[i];
+                int penalty = distance(t.a, a) + distance(t.b, b);
+                if (t.cost + penalty < cost ||
+                    (t.cost + penalty == cost && (!ties || t.incoming.front() == edge)))
+                    return;
+            }
+        }
+        out.push_back({l, r, cost, a, b, {edge}});
+        add(out, int(out.size()) - 1);
+    }
+};
+
 inline Search messages(const Model &m, const Message &l, const Message &r, int k, int j, bool directed,
                        double cap, bool ties, bool retain = true) {
     if (cap < 0) return {};
@@ -101,31 +192,57 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
     // All finite paths have bounded cost, even if an input message is
     // unreachable and no finite feasible cost has been provided.
     cap = std::min(cap, 2.0 * 3 * 47 * l.length);
+    std::unique_ptr<RunLayers> runl, runr;
+    std::unique_ptr<MessageBounds> projected;
+    bool tried = false;
     for (int budget = int(low); budget <= cap; ++budget) {
+        // Small budgets are cheaper with the constant-time table bounds.
+        if (!runl && ((budget >= 3 && l.length >= 4) || (budget >= 2 && l.length >= 12))) {
+            runl = std::make_unique<RunLayers>(l);
+            runr = std::make_unique<RunLayers>(r);
+        }
+        if (budget >= 3 && !tried && runl) {
+            tried = true;
+            projected = std::make_unique<MessageBounds>(*m.passes, lm, rm, k, j, directed, *runl, *runr);
+            if (projected->index.empty())
+                projected.reset();
+            else
+                budget = std::max(budget, (projected->lower + 1) / 2);
+            if (budget > cap) break;
+        }
         for (int i = l.length - 1; i >= 0; --i)
-            suffix[i] = suffix[i+1] + bounds[i].cost + (bounds[i].depth > budget);
-        if (suffix[0] > 2*budget) continue;
-        std::vector<Entries> layers(l.length+1);
+            suffix[i] = suffix[i + 1] + bounds[i].cost + (bounds[i].depth > budget);
+        if (suffix[0] > 2 * budget) continue;
+        std::vector<Entries> layers(l.length + 1);
+        std::vector<int> alias(l.length + 1);
+        std::iota(alias.begin(), alias.end(), 0);
         layers[0].push_back({l.fst.Start(), r.fst.Start(), 0, {}, {}, {}});
         bool failed = false;
         for (int i = 0; i < l.length; ++i) {
-            auto &before = layers[i], &after = layers[i+1];
-            bool last = i+1 == l.length || lm[i+1] == X_BIT;
-            int upper = 2*budget - suffix[i];
+            auto &before = layers[i], &after = layers[i + 1];
+            bool last = i + 1 == l.length || lm[i + 1] == X_BIT;
+            EntryIndex index;
+            int upper = 2 * budget - suffix[i];
             for (int p = 0; p < int(before.size()); ++p) {
                 const auto &node = before[p];
                 for (fst::ArcIterator<Vec> li(l.fst, node.l); !li.Done(); li.Next())
                     for (fst::ArcIterator<Vec> ri(r.fst, node.r); !ri.Done(); ri.Next()) {
                         int u = li.Value().nextstate, v = ri.Value().nextstate;
-                        int x = li.Value().ilabel-1, y = ri.Value().ilabel-1;
+                        int x = li.Value().ilabel - 1, y = ri.Value().ilabel - 1;
                         if (x == 9 || y == 9) {
                             if (x == y && node.cost <= upper)
-                                remember(after,u,v,node.cost,{},{},p,10,ties);
+                                index.insert(after, u, v, node.cost, {}, {}, p, 10, ties);
                             continue;
                         }
+                        const MessageBounds::Tail *tail = nullptr;
+                        if (projected) {
+                            auto pos = MessageBounds::position(*runl, *runr, i, node.l, node.r, li, ri);
+                            tail = &projected->tails[projected->index[i][pos]];
+                        }
+                        if (!last && tail && node.cost + tail->best > 2 * budget) continue;
                         Bin left, right;
-                        if (!directed) left.prepare(*m.passes,node.a,k,x,last);
-                        right.prepare(*m.passes,node.b,j,y,last);
+                        if (!directed) left.prepare(*m.passes, node.a, k, x, last);
+                        right.prepare(*m.passes, node.b, j, y, last);
                         for (int z = directed ? x : 0; z <= (directed ? x : 8); ++z) {
                             int minl = directed ? 0 : left.tail[0][z], minr = right.tail[0][z];
                             if (minl >= unreachable || minr >= unreachable) continue;
@@ -133,37 +250,55 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                             if (best > upper) continue;
                             int sym = 1 + (directed ? y : z);
                             if (last) {
-                                remember(after,u,v,best,{},{},p,sym,ties);
+                                index.insert(after, u, v, best, {}, {}, p, sym, ties);
                                 continue;
                             }
                             // A zero-change continuation dominates any edit for
                             // the same output symbol and incoming path.
                             int max_cost = best == node.cost ? best : upper;
-                            int depth = distance(node.a,{}) + distance(node.b,{});
-                            max_cost = std::min(max_cost, budget + (node.cost + depth)/2);
+                            int depth = distance(node.a, {}) + distance(node.b, {});
+                            max_cost = std::min(max_cost, budget + (node.cost + depth) / 2);
+                            if (tail) max_cost = std::min(max_cost, 2 * budget - tail->low[z]);
                             for (int d = best; d <= max_cost; ++d)
-                                for (int a = minl; a <= (directed ? 0 : d-node.cost-minr); ++a) {
+                                for (int a = minl; a <= (directed ? 0 : d - node.cost - minr); ++a) {
                                     auto push = [&](const Key &lhs) {
-                                        return right.each(z,d-node.cost-a,[&](const Key &rhs) {
-                                            if (d + distance(lhs,{}) + distance(rhs,{}) <= 2*budget)
-                                                remember(after,u,v,d,lhs,rhs,p,sym,ties);
+                                        return right.each(z, d - node.cost - a, [&](const Key &rhs) {
+                                            int da = distance(lhs, {}), db = distance(rhs, {});
+                                            constexpr int max_d = MessageBounds::d - 1;
+                                            if (d + da + db <= 2 * budget &&
+                                                (!tail || d + tail->suffix[z][std::min(max_d, da)]
+                                                                          [std::min(max_d, db)] <=
+                                                              2 * budget))
+                                                index.insert(after, u, v, d, lhs, rhs, p, sym, ties);
                                             return false;
                                         });
                                     };
-                                    if (directed) push({});
-                                    else left.each(z,a,push);
+                                    if (directed)
+                                        push({});
+                                    else
+                                        left.each(z, a, push);
                                 }
                         }
                     }
             }
-            if (after.empty()) {failed = true; break;}
+            if (after.empty()) {
+                failed = true;
+                break;
+            }
+            int end = runl ? repeat(*runl, *runr, before, after, suffix, lm, i, projected.get()) : i;
             if (!retain) Entries().swap(before);
+            if (end > i) {
+                // All skipped columns use the same incoming arc list.
+                // Keep the updated child state IDs at the end of the run.
+                after.swap(layers[end + 1]);
+                std::fill(alias.begin() + i + 1, alias.begin() + end + 1, end + 1);
+                i = end;
+            }
         }
         if (failed) continue;
         int best = INF;
         for (auto &t : layers.back())
-            if (l.fst.Final(t.l) != W::Zero() && r.fst.Final(t.r) != W::Zero())
-                best = std::min(best, t.cost);
+            if (l.fst.Final(t.l) != W::Zero() && r.fst.Final(t.r) != W::Zero()) best = std::min(best, t.cost);
         if (best >= INF) continue;
         Search out;
         out.cost = best / 2;
@@ -171,21 +306,47 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
         std::vector<int> ids(layers.back().size(), -1);
         for (size_t t = 0; t < ids.size(); ++t) {
             auto &e = layers.back()[t];
-            if (e.cost != best || l.fst.Final(e.l) == W::Zero() || r.fst.Final(e.r) == W::Zero())
-                continue;
+            if (e.cost != best || l.fst.Final(e.l) == W::Zero() || r.fst.Final(e.r) == W::Zero()) continue;
             ids[t] = out.tight.AddState();
             out.tight.SetFinal(ids[t], W::One());
             if (!ties) break;
         }
         for (int i = l.length; i > 0; --i) {
-            std::vector<int> prev(layers[i-1].size(), -1);
-            for (size_t q = 0; q < ids.size(); ++q) if (ids[q] >= 0) {
-                for (auto [src, lab] : layers[i][q].incoming) {
-                    if (prev[src] < 0) prev[src] = out.tight.AddState();
-                    out.tight.AddArc(prev[src], Arc(lab,lab,W::One(),ids[q]));
-                    if (!ties) break;
+            std::vector<int> prev(layers[alias[i - 1]].size(), -1);
+            if (ties && prev.size() >= 16) {
+                // Entries with identical labelled successors accept the
+                // same suffix language. Share them before determinization.
+                using Edges = std::vector<std::pair<int, int>>;
+                std::vector<Edges> outgoing(prev.size());
+                for (size_t q = 0; q < ids.size(); ++q)
+                    if (ids[q] >= 0)
+                        for (auto [src, lab] : layers[alias[i]][q].incoming)
+                            outgoing[src].emplace_back(lab, ids[q]);
+                std::map<Edges, int> unique;
+                for (size_t p = 0; p < outgoing.size(); ++p) {
+                    auto &edges = outgoing[p];
+                    if (edges.empty()) continue;
+                    std::sort(edges.begin(), edges.end());
+                    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+                    auto [it, fresh] = unique.emplace(std::move(edges), -1);
+                    if (fresh) {
+                        it->second = out.tight.AddState();
+                        for (auto [lab, dst] : it->first)
+                            out.tight.AddArc(it->second, Arc(lab, lab, W::One(), dst));
+                    }
+                    prev[p] = it->second;
                 }
+                ids.swap(prev);
+                continue;
             }
+            for (size_t q = 0; q < ids.size(); ++q)
+                if (ids[q] >= 0) {
+                    for (auto [src, lab] : layers[alias[i]][q].incoming) {
+                        if (prev[src] < 0) prev[src] = out.tight.AddState();
+                        out.tight.AddArc(prev[src], Arc(lab, lab, W::One(), ids[q]));
+                        if (!ties) break;
+                    }
+                }
             ids.swap(prev);
         }
         out.tight.SetStart(ids[0]);
@@ -194,4 +355,4 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
     }
     return {};
 }
-}  // namespace passes
+} // namespace passes
