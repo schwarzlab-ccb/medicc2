@@ -711,6 +711,33 @@ def test_passes_oracle(capped):
             r.close()
 
 
+@pytest.mark.parametrize("capped", [True, False])
+def test_passes_pair_bounds(capped):
+    # Exercise the multi-bin score-only path against the literal OpenFST
+    # chains. Include LOH runs at the cut, saturating doublings and a
+    # separator that requires both chromosomes to use the same WGD choice.
+    oracle = FstOracle(capped=capped, x2_gain=True)
+    with Model(ModelConfig(x2_gain=True, capped_wgd=capped)) as model:
+        for x, y in [('063', '734'), ('708', '870'), ('005', '060'),
+                     ('3820', '2083'), ('111X4', '747X8'), ('343X0', '808X1')]:
+            expected = oracle.kernel(x, y)
+            assert model.score(x, y) == expected
+            assert model.score(y, x) == expected
+            model.clear()
+            assert model.score(x[::-1], y[::-1]) == expected
+
+
+def test_passes_treebench_chromosome():
+    # A compressed chromosome from the 250-tip Poisson(3) simulation.
+    # Only local events are enabled. Repeating bins changes no cost.
+    with Model(ModelConfig(x2_gain=True, no_wgd=True)) as model:
+        x, y = '111111111', '231313232'
+        assert model.score(x, y) == 6
+        assert model.score(x[::-1], y[::-1]) == 6
+        assert model.score(x * 2, ''.join(c * 2 for c in y)) == 6
+        assert model.score(x + 'X' + y, y + 'X' + x) == 12
+
+
 def test_passes_intervals():
     s = medicc.create_symbol_table(8, 'X')
     one = medicc.create_1step_x2_gain_fst(s)

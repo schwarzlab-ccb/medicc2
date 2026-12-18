@@ -12,6 +12,7 @@
 #include "search.hpp"
 #include "messages.hpp"
 #include "passes.hpp"
+#include "pass_pair.hpp"
 #include "bounds.hpp"
 
 // Scalar scores: score() is join()/resolve() on two single profiles, keeping only the cost.
@@ -61,8 +62,7 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     if (m.x2_gain && directed) {
         value = passes::directed(m, x, y, j, cap);
     } else if (m.x2_gain) {
-        value = passes::messages(m, {linear(x),0,int(x.size())}, {linear(y),0,int(y.size())},
-                                 k, j, false, cap, false, false).cost;
+        value = passes::pair_cost(m, x, y, k, j, cap);
     } else if (!directed) {
         // Pairs A* on the filtered pair graph (pair_filter.hpp). The filter reads the cap from graph.budget
         // which search() lowers whenever it finds a cheaper answer
@@ -123,6 +123,31 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
                 double lower = directed ? lower_bound_directed(a, b, j, bound_tables(m, true))
                                         : lower_bound_with_wgd(a, b, branch, bound_tables(m)),
                        upper = upper_bound_with_wgd(a, b, k, j, directed, m.capped_wgd);
+                // Either all plateau candidates pay a boundary, or the
+                // chromosome must afford at least the cheapest plateau.
+                // Independently, every open interval at any bin costs one event.
+                if (m.x2_gain && !directed && a.size() > 1 && lower != upper) {
+                    const auto t = bound_tables(m);
+                    int prev = -1, endpoints = 0, depth = 0, flat = INF;
+                    for (size_t c = 0; c < a.size(); ++c) {
+                        int cur = (a[c] - '0') * 9 + b[c] - '0';
+                        int active = t.end[branch][cur];
+                        depth = std::max(depth, active);
+                        if (prev < 0) endpoints = active;
+                        else {
+                            int d = t.edge[branch][(prev / 9 * 9 + cur / 9) * 81 + prev % 9 * 9 + cur % 9];
+                            int need = passes::plateau(prev, cur, branch);
+                            if (!d && need) {
+                                flat = std::min(flat, need);
+                                ++d;
+                            }
+                            endpoints += d;
+                        }
+                        prev = cur;
+                    }
+                    endpoints += t.end[branch][prev];
+                    lower = std::max(lower, double(std::max(depth, std::min(flat, (endpoints + 1) / 2))));
+                }
                 bounds[i].lower[branch] = lower;
                 bounds[i].upper[branch] = upper;
                 if (lower == upper && std::isfinite(lower))
@@ -144,6 +169,7 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
             if (bound > limit)
                 break;
             double before = bounds[i].lower[branch], other = bound - before;
+            if (before == bounds[i].upper[branch]) continue;
             double room = std::min(limit - other, bounds[i].upper[branch] - 1);
             double value = fixed(m, chromosomes[i].first, chromosomes[i].second, k, j, directed, room);
             if (!std::isfinite(value) && room == bounds[i].upper[branch] - 1) {

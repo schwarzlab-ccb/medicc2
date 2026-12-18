@@ -33,48 +33,78 @@ inline void remember(Entries &out, int l, int r, int cost, const Key &a, const K
     out.push_back({l, r, cost, a, b, {edge}});
 }
 
+// If one child changes and the other stays at a positive CN, the
+// unchanged arm cannot use a strictly increasing map of the ancestor.
+// At zero boundary cost all stage depths are fixed. On positive output
+// the only possible plateau comes from saturation at 8, followed by at
+// least 8-cn losses (and a local doubling if this arm has no WGD).
+inline int plateau(int a, int b, int row) {
+    if (a == b) return 0;
+    if (a / 9 == b / 9 && a / 9) return 8 - a / 9 + (row / 3 == 0);
+    if (a % 9 == b % 9 && a % 9) return 8 - a % 9 + (row % 3 == 0);
+    return 0;
+}
+
 // Relax the two acceptors to per-column label masks. Each event interval
 // has two ends, so independent minima at the remaining boundaries provide
 // a lower bound. Separators close all intervals at the preceding bin.
-inline std::vector<int> remaining(const Message &l, const Message &r, int row,
-                                  const BoundTables &tables) {
-    auto lm = column_masks(l), rm = column_masks(r);
-    std::vector<int> suffix(l.length + 1);
-    std::vector<int> next;
-    for (int i = l.length - 1; i >= 0; --i) {
+struct Boundary {
+    int cost = 0, depth = 0;
+};
+inline std::vector<Boundary> remaining(const std::vector<int> &lm, const std::vector<int> &rm, int row,
+                                       const BoundTables &tables, bool directed) {
+    std::vector<Boundary> bounds(lm.size());
+    std::vector<int> next, here;
+    for (int i = int(lm.size()) - 1; i >= 0; --i) {
         if ((lm[i] & X_BIT) || (rm[i] & X_BIT)) {
             if (lm[i] != X_BIT || rm[i] != X_BIT) throw std::runtime_error("Mixed separator column");
             next.clear();
-            suffix[i] = suffix[i+1];
             continue;
         }
-        int end = INF;
-        std::vector<int> here;
-        for (int a = 0; a <= 8; ++a) if (lm[i] & (1 << a))
-            for (int b = 0; b <= 8; ++b) if (rm[i] & (1 << b)) {
-                here.push_back(a*9+b);
-                for (int q : next)
-                    end = std::min(end, int(tables.edge[row][(a*9+q/9)*81+b*9+q%9]));
-            }
-        suffix[i] = suffix[i+1] + (next.empty() ? 0 : end);
+        int end = INF, depth = INF;
+        here.clear();
+        for (int a = 0; a <= 8; ++a)
+            if (lm[i] & (1 << a))
+                for (int b = 0; b <= 8; ++b)
+                    if (rm[i] & (1 << b)) {
+                        here.push_back(a * 9 + b);
+                        if (next.empty()) end = std::min(end, int(tables.end[row][a * 9 + b]));
+                        for (int q : next) {
+                            int d = tables.edge[row][(a * 9 + q / 9) * 81 + b * 9 + q % 9];
+                            end = std::min(end, d);
+                            if (!directed && !d) depth = std::min(depth, plateau(a * 9 + b, q, row));
+                        }
+                    }
+        // The last bin already pays for closing the chromosome in Bin.
+        // Transfer its lower bound to the preceding cut.
+        if (next.empty()) {
+            if (i && lm[i - 1] != X_BIT) bounds[i - 1].cost = end;
+        } else {
+            bounds[i].cost += end;
+            if (depth != INF) bounds[i].depth = depth;
+        }
         next.swap(here);
     }
-    return suffix;
+    return bounds;
 }
 
-inline Search messages(const Model &m, const Message &l, const Message &r, int k, int j,
-                       bool directed, double cap, bool ties, bool retain = true) {
+inline Search messages(const Model &m, const Message &l, const Message &r, int k, int j, bool directed,
+                       double cap, bool ties, bool retain = true) {
     if (cap < 0) return {};
-    const int row = directed ? j : 3*k+j;
+    const int row = directed ? j : 3 * k + j;
     const auto tables = bound_tables(m, directed);
     auto lm = column_masks(l), rm = column_masks(r);
-    auto suffix = remaining(l, r, row, tables);
+    auto bounds = remaining(lm, rm, row, tables, directed);
+    std::vector<int> suffix(l.length + 1);
     double low = lower_bound_message(lm, rm, row, tables);
     if (!std::isfinite(low) || low > cap) return {};
     // All finite paths have bounded cost, even if an input message is
     // unreachable and no finite feasible cost has been provided.
     cap = std::min(cap, 2.0 * 3 * 47 * l.length);
     for (int budget = int(low); budget <= cap; ++budget) {
+        for (int i = l.length - 1; i >= 0; --i)
+            suffix[i] = suffix[i+1] + bounds[i].cost + (bounds[i].depth > budget);
+        if (suffix[0] > 2*budget) continue;
         std::vector<Entries> layers(l.length+1);
         layers[0].push_back({l.fst.Start(), r.fst.Start(), 0, {}, {}, {}});
         bool failed = false;
@@ -106,11 +136,17 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                                 remember(after,u,v,best,{},{},p,sym,ties);
                                 continue;
                             }
-                            for (int d = best; d <= upper; ++d)
+                            // A zero-change continuation dominates any edit for
+                            // the same output symbol and incoming path.
+                            int max_cost = best == node.cost ? best : upper;
+                            int depth = distance(node.a,{}) + distance(node.b,{});
+                            max_cost = std::min(max_cost, budget + (node.cost + depth)/2);
+                            for (int d = best; d <= max_cost; ++d)
                                 for (int a = minl; a <= (directed ? 0 : d-node.cost-minr); ++a) {
                                     auto push = [&](const Key &lhs) {
                                         return right.each(z,d-node.cost-a,[&](const Key &rhs) {
-                                            remember(after,u,v,d,lhs,rhs,p,sym,ties);
+                                            if (d + distance(lhs,{}) + distance(rhs,{}) <= 2*budget)
+                                                remember(after,u,v,d,lhs,rhs,p,sym,ties);
                                             return false;
                                         });
                                     };

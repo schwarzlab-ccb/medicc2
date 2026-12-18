@@ -45,6 +45,33 @@ events until the next nonzero bin. The no-WGD solver also merges partial paths
 with the same intermediate copy number. History recovery traces the primitive
 choices. Run `pytest medicc/test_fstengine.py` with the built library and fstlib.
 
+### Exact pairwise distances
+
+The distance matrix only needs the cost of the best common ancestor. For
+each chromosome and fixed pair of WGD counts, `medicc/fstengine/src/pass_pair.hpp` computes
+a lower bound on that cost. It keeps the parent CN and the total open
+interval count on each arm. The last count bucket includes every depth
+of six or more. At each boundary the bound may choose a new assignment of
+those counts to stages. Every real history is still represented, so this
+relaxation can only decrease the minimum. The depth buckets never limit
+the actual histories searched.
+
+The search tests integer budgets in increasing order. Small forward and
+reverse beams can establish feasibility by finding a concrete path. When
+they fail, the engine searches without a beam limit before moving to the
+next budget. The two sides can meet within a chromosome because an
+interval spanning the cut pays only for the difference in active counts.
+A zero bin can carry an unchanged count across the cut. For very short
+chromosomes and small budgets the original message search is cheaper.
+
+The ancestral up-pass still retains tied parents. Its additional pruning
+accounts for the chromosome end and for the cost of open intervals. If
+one child's CN changes while the other stays constant and positive, a
+transition without any interval boundary requires saturation on the
+constant arm. After reaching eight, at least `8 - CN` losses must be
+active on that arm, plus a doubling event if it has no WGD. Below this
+budget at least one boundary is required.
+
 The normal API seeks exact answers and has no deadline. Full traceback and
 tree reconstruction on fragmented inputs can take much longer than the
 fixed-parent benchmark. No full-size tree runtime is implied by that benchmark.
