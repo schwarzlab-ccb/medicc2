@@ -161,30 +161,48 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
     // Every finite initial upper bound already has a feasible WGD count.
     int best_branch = -1;
     auto [branches, best] = branch_order(m, bounds, directed, &best_branch);
+    // Replace one lower bound by its exact chromosome cost. Failure to
+    // improve a feasible upper bound certifies that upper bound.
+    auto refine = [&](size_t i, int branch, double bound, double limit) {
+        const auto &c = chromosomes[i];
+        double other = bound - bounds[i].lower[branch];
+        double upper = bounds[i].upper[branch];
+        double room = std::min(limit - other, upper - 1);
+        int k = branch / 3, j = branch % 3;
+        double value = fixed(m, c.first, c.second, k, j, directed, room);
+        if (!std::isfinite(value) && room == upper - 1) {
+            value = upper;
+            cache_score(m, score_key(c.first, c.second, k, j, directed), value);
+        }
+        return other + value;
+    };
+
+    // With segmental doublings a single chromosome can be expensive.
+    // Reconsider the WGD choices after each refinement. Their lower
+    // bounds only rise. As soon as the cheapest bound is exact, it is
+    // the answer. This shortcut applies only to scalar pair distances.
+    if (m.x2_gain && !directed && !wgd_count) {
+        size_t next[9] = {};
+        for (;;) {
+            auto it = std::min_element(branches.begin(), branches.end());
+            if (it == branches.end() || it->first >= best) return best;
+            int branch = it->second;
+            auto &i = next[branch];
+            while (i < bounds.size() && bounds[i].lower[branch] == bounds[i].upper[branch]) ++i;
+            if (i == bounds.size()) return it->first;
+            it->first = refine(i++, branch, it->first, best - 1);
+            if (i == bounds.size()) best = std::min(best, it->first);
+        }
+    }
+
     for (auto [lower, branch] : branches) {
         double limit = wgd_count && branch < best_branch ? best : best - 1;
         if (!std::isfinite(lower) || lower > limit)
             continue;
-        // bound: a lower bound of this branch that becomes exact chromosome by chromosome
-        //   bound = k + j + exact(pieces searched so far) + lower(pieces not searched yet)
         double bound = lower;
-        int k = branch / 3, j = branch % 3;
-        for (size_t i = 0; i < chromosomes.size(); ++i) {
-            if (bound > limit)
-                break;
-            double before = bounds[i].lower[branch], other = bound - before;
-            if (before == bounds[i].upper[branch]) continue;
-            double room = std::min(limit - other, bounds[i].upper[branch] - 1);
-            double value = fixed(m, chromosomes[i].first, chromosomes[i].second, k, j, directed, room);
-            if (!std::isfinite(value) && room == bounds[i].upper[branch] - 1) {
-                value = bounds[i].upper[branch];
-                cache_score(m, score_key(chromosomes[i].first, chromosomes[i].second, k, j, directed), value);
-            }
-            if (!std::isfinite(value)) {
-                bound = infinity;
-                break;
-            }
-            bound += value - before; // this piece: swap its lower bound for its exact value
+        for (size_t i = 0; i < chromosomes.size() && bound <= limit; ++i) {
+            if (bounds[i].lower[branch] != bounds[i].upper[branch])
+                bound = refine(i, branch, bound, limit);
         }
         if (std::isfinite(bound) && bound <= limit) {
             best = bound;

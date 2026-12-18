@@ -727,6 +727,24 @@ def test_passes_pair_bounds(capped):
             assert model.score(x[::-1], y[::-1]) == expected
 
 
+@pytest.mark.parametrize("capped", [True, False])
+def test_passes_reconsider_wgd_choices(capped):
+    # Different chromosomes favour different WGD counts. The whole
+    # genome has to use one choice, even with partly cached scores.
+    oracle = FstOracle(capped=capped, x2_gain=True)
+    parts = [('4', '1'), ('21', '48'), ('02', '60'), ('1', '4')]
+    x, y = ('X'.join(arm) for arm in zip(*parts))
+    expected = oracle.kernel(x, y)
+    with Model(ModelConfig(x2_gain=True, capped_wgd=capped)) as model:
+        assert model.score(x, y) == expected
+        for offset in range(2):
+            model.clear()
+            for left, right in parts[offset::2]:
+                model.score(left, right)
+            assert model.score(y, x) == expected
+            assert model.score(x[::-1], y[::-1]) == expected
+
+
 def test_passes_treebench_chromosome():
     # A compressed chromosome from the 250-tip Poisson(3) simulation.
     # Only local events are enabled. Repeating bins changes no cost.

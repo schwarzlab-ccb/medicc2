@@ -47,8 +47,20 @@ choices. Run `pytest medicc/test_fstengine.py` with the built library and fstlib
 
 ### Exact pairwise distances
 
-The distance matrix only needs the cost of the best common ancestor. For
-each chromosome and fixed pair of WGD counts, `medicc/fstengine/src/pass_pair.hpp` computes
+The distance matrix only needs the cost of the best common ancestor.
+For a pair of genomes, the solver keeps a separate lower bound and
+chromosome position for each choice of WGD counts on the two arms.
+It refines the smallest bound by scoring the next unknown chromosome,
+then reconsiders which choice is cheapest. This can avoid an expensive
+last chromosome on a WGD choice that has already fallen behind. Each
+refinement replaces a lower bound with an exact cost or proves that
+the choice cannot improve the best feasible score. The minimum is
+certified when a lowest bound is exact or all bounds meet the feasible
+score. The WGD counts still apply to the entire genome. Directed branch
+scores, history reconstruction and tied ancestors retain their original
+selection rules.
+
+For each chromosome and fixed pair of WGD counts, `medicc/fstengine/src/pass_pair.hpp` computes
 a lower bound on that cost. It keeps the parent CN and the total open
 interval count on each arm. The small table groups depths of six or more.
 For pairs with at least twelve compressed bins and a budget of at least
