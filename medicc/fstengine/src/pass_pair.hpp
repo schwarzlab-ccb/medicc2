@@ -1,6 +1,7 @@
 #pragma once
 #include "pass_messages.hpp"
 #include <unordered_set>
+#include <type_traits>
 #include "pass_depth.hpp"
 
 namespace passes {
@@ -32,11 +33,9 @@ inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std
         int u = x[i] - '0', v = y[i] - '0';
         for (int z = 0; z < 9; ++z) {
             s.low[z] = INF;
-            for (auto &row : s.tail[z])
-                std::fill_n(row, D, INF);
+            for (auto &row : s.tail[z]) std::fill_n(row, D, INF);
             if constexpr (Table::marked)
-                for (auto &row : s.marked[z])
-                    std::fill_n(row, N, INF);
+                for (auto &row : s.marked[z]) std::fill_n(row, N, INF);
             for (int a = 0; a < N; ++a) {
                 if (t.single[k][z][u][a] == 255) continue;
                 for (int b = 0; b < N; ++b) {
@@ -71,32 +70,30 @@ inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std
     return suffix;
 }
 
-// Evaluate the same projection on a single feasible history. Only the
-// last WGD and the local doublings after it determine the saturation bit.
-inline int marked_depth(const Primitives &p, const Key &key, int k, int z, int depth) {
-    bool hit = false;
+// Use exactly the same projection for concrete interval assignments
+// as in the two-bin dynamic program. A zero can carry nonzero depths.
+template <class Table> inline int marked_depth(const Primitives &p, const Key &key, int k, int z) {
+    int state = 0;
     for (int h = 0; h < (k + 1) * stages; ++h) {
-        if (h && !(h % stages)) {
-            z = p.doubled[z];
-            hit = (z == 8);
+        if (h && !(h % stages)) z = p.doubled[z];
+        int a = active(key, h), v = z;
+        if (a && z) {
+            switch (h % stages % 3) {
+            case 0:
+                v = std::max(0, z - a);
+                break;
+            case 1:
+                v = z + a;
+                break;
+            case 2:
+                v = p.doubled[z];
+                break;
+            }
         }
-        int a = active(key, h);
-        if (!a || !z) continue;
-        switch (h % stages % 3) {
-        case 0:
-            z = std::max(0, z - a);
-            break;
-        case 1:
-            z += a;
-            break;
-        case 2:
-            z = p.doubled[z];
-            if (z == 8) hit = true;
-            break;
-        }
+        state = Table::advance(h, state, a, z, v);
+        z = v;
     }
-    constexpr int levels = PlateauTable::levels;
-    return std::min(depth, levels - 1) + (hit ? levels : 0);
+    return state;
 }
 
 // A positive chromosome never passes through zero. Cancel simultaneous
@@ -116,12 +113,106 @@ struct PairState {
 struct PairHash {
     size_t operator()(const PairState &p) const {
         uint64_t v = p.a[0];
-        for (uint64_t w : {p.a[1], p.a[2], p.b[0], p.b[1], p.b[2]})
-            v = v * 19234301ULL + w;
+        for (uint64_t w : {p.a[1], p.a[2], p.b[0], p.b[1], p.b[2]}) v = v * 19234301ULL + w;
         return v ^ (v >> 33);
     }
 };
 using Frontier = std::vector<PairState>;
+// Given a candidate q, ask whether some indexed state v can reach it
+// within a boundary budget: cost(v) + Hamming(v,q) <= limit.
+// Group v by openings = (cost + depth)/2. In one group this is exactly
+// |v & q| >= openings + ceil((depth(q) - limit)/2). Store the transposed
+// unary keys so a single word counts matches for 64 states at once.
+class FrontierIndex {
+    static constexpr int positions = 2 * 3 * 48;
+    struct Group {
+        int openings;
+        size_t begin, end;
+    };
+    std::vector<Group> groups;
+    std::vector<uint64_t> masks;
+    size_t stride = 0;
+
+    template <class Visit> static void visit_bits(const PairState &q, Visit visit) {
+        int base = 0;
+        for (auto word : {q.a[0], q.a[1], q.a[2], q.b[0], q.b[1], q.b[2]}) {
+            while (word) {
+                visit(base + __builtin_ctzll(word));
+                word &= word - 1;
+            }
+            base += 48;
+        }
+    }
+
+  public:
+    void build(const Frontier &states, size_t n) {
+        groups.clear();
+        stride = 0;
+        if (n < 96) return;
+        std::vector<std::pair<int, size_t>> order;
+        order.reserve(n);
+        for (size_t i = 0; i < n; ++i) order.emplace_back((states[i].cost + states[i].depth) / 2, i);
+        std::sort(order.begin(), order.end());
+        for (size_t i = 0; i < n;) {
+            size_t end = i + 1;
+            while (end < n && order[end].first == order[i].first) ++end;
+            size_t start = stride;
+            stride += (end - i + 63) / 64;
+            groups.push_back({order[i].first, start, stride});
+            i = end;
+        }
+        masks.assign(positions * stride, 0);
+        size_t start = 0, group = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (order[i].first != groups[group].openings) {
+                ++group;
+                start = i;
+            }
+            size_t word = groups[group].begin + (i - start) / 64;
+            uint64_t bit = uint64_t(1) << ((i - start) % 64);
+            visit_bits(states[order[i].second], [&](int p) { masks[p * stride + word] |= bit; });
+        }
+    }
+
+    bool fits(const PairState &q, int limit, const Frontier &states, size_t n) const {
+        // Four counter bits suffice for queries with at most 15 active
+        // intervals. For deeper queries and small layers use the exact scan.
+        if (!stride || q.depth > 15) {
+            for (size_t i = 0; i < n && states[i].cost <= limit; ++i) {
+                const auto &v = states[i];
+                if (v.cost + distance(q.a, v.a) + distance(q.b, v.b) <= limit) return true;
+            }
+            return false;
+        }
+        const uint64_t *columns[15];
+        int count = 0;
+        visit_bits(q, [&](int p) { columns[count++] = masks.data() + p * stride; });
+        for (const auto &g : groups) {
+            int required = g.openings + (q.depth - limit) / 2 + ((q.depth - limit) % 2 > 0);
+            if (required <= 0) return true;
+            if (required > count) break;
+            for (size_t j = g.begin; j < g.end; ++j) {
+                uint64_t ones = 0, twos = 0, fours = 0, eights = 0;
+                for (int i = 0; i < count; ++i) {
+                    uint64_t add = columns[i][j], carry = add & ones;
+                    ones ^= add;
+                    uint64_t next = carry & twos;
+                    twos ^= carry;
+                    eights |= next & fours;
+                    fours ^= next;
+                }
+                // Compare against the threshold from low bit to high.
+                uint64_t ok = (required & 1) ? ones : ~uint64_t(0);
+                ok = (required & 2) ? ok & twos : ok | twos;
+                ok = (required & 4) ? ok & fours : ok | fours;
+                ok = (required & 8) ? ok & eights : ok | eights;
+                if (ok) return true;
+            }
+        }
+        return false;
+    }
+};
+
 // Even if every change closes an active interval, an arm with depth
 // h cannot get below |h-delta| after delta boundaries (and depth has
 // fixed parity). Check whether any projected endpoint can still fit.
@@ -195,8 +286,11 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
         after.clear();
         seen.clear();
         if (width && mode == Witness::Full) upper = std::min(upper, lower + 2);
+        FrontierIndex opposite, cheaper_index;
+        if (!width && prefix) opposite.build(other, other.size());
         for (int d = lower; d <= upper; ++d) {
             size_t cheaper = after.size();
+            if (!width) cheaper_index.build(after, cheaper);
             for (size_t r = 0; r < before.size() && before[r].cost <= d; ++r) {
                 auto &q = before[r];
                 int delta = d - q.cost;
@@ -234,27 +328,24 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
                                         da + db, t.tail[z][std::min(D - 1, da)][std::min(D - 1, db)]);
                                     if (d + estimate > 2 * budget) return false;
                                     if constexpr (Table::marked) {
-                                        int sa = marked_depth(parts, lhs, k, z, da),
-                                            sb = marked_depth(parts, rhs, j, z, db);
+                                        int sa = marked_depth<Table>(parts, lhs, k, z),
+                                            sb = marked_depth<Table>(parts, rhs, j, z);
                                         estimate = std::max(estimate, t.marked[z][sa][sb]);
                                         if (d + estimate > 2 * budget) return false;
                                     }
                                     PairState cand{lhs, rhs, d, da + db, d + estimate};
                                     if (!seen.insert(cand).second) return false;
-                                    if (last) {
-                                        for (const auto &v : other) {
-                                            if (v.cost + d > 2 * budget) break;
-                                            if (v.cost + d + distance(lhs, v.a) + distance(rhs, v.b) <=
-                                                2 * budget)
-                                                return true;
-                                        }
-                                        return false;
-                                    }
-                                    for (size_t h = 0; h < cheaper; ++h) {
-                                        const auto &v = after[h];
-                                        if (v.cost + distance(v.a, lhs) + distance(v.b, rhs) <= d)
+                                    // The unprocessed gap costs at least the Hamming distance
+                                    // to a surviving opposite key. At the meeting cut this
+                                    // condition is sufficient as well. A cheap first key
+                                    // can certify it by the triangle inequality through zero.
+                                    int through_zero = d + cand.depth + other.front().cost + other.front().depth;
+                                    if (prefix && (last || through_zero > 2 * budget)) {
+                                        if (!opposite.fits(cand, 2 * budget - d, other, other.size()))
                                             return false;
+                                        if (last) return true;
                                     }
+                                    if (cheaper_index.fits(cand, d, after, cheaper)) return false;
                                     // Check the next column with these exact active intervals
                                     // before letting this state enlarge the next frontier.
                                     if (!width && d + t.best + 5 >= 2 * budget) {
@@ -324,22 +415,28 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
 // distance of their unary keys charges the outstanding boundaries.
 template <class Table>
 inline double search_pair(const Primitives &parts, const std::string &x, const std::string &y, int k, int j,
-                          double cap) {
+                          double cap, int first_budget = 0) {
     constexpr int D = Table::levels;
     auto suffix = estimates<Table>(parts, x, y, k, j, cap);
     int low = INF;
     for (int z = 0; z <= 8; ++z)
         for (int a = 0; a < D; ++a)
-            for (int b = 0; b < D; ++b)
-                low = std::min(low, a + b + suffix.front().tail[z][a][b]);
+            for (int b = 0; b < D; ++b) low = std::min(low, a + b + suffix.front().tail[z][a][b]);
     std::vector<Estimate<Table>> rev;
     auto px = std::string(x.rbegin(), x.rend()), py = std::string(y.rbegin(), y.rend());
-    for (int budget = (low + 1) / 2; budget <= cap; ++budget) {
+    for (int budget = std::max(first_budget, (low + 1) / 2); budget <= cap; ++budget) {
         if (budget >= 4) {
             if (pair_feasible(parts, x, y, k, j, budget, 16, suffix)) return budget;
             if (rev.empty()) rev = estimates<Table>(parts, px, py, k, j, cap);
             if (pair_feasible(parts, px, py, k, j, budget, 40, rev)) return budget;
             if (pair_feasible(parts, x, y, k, j, budget, 96, suffix)) return budget;
+            // A small frontier can hide millions of discarded transitions.
+            // Upgrade before enumeration, after cheap attempts at a witness.
+            // The cap on temporary storage only chooses between exact solvers.
+            if constexpr (std::is_same_v<Table, PlateauTable>) {
+                if (budget >= 9 && (k || j) && x.size() <= 128)
+                    return search_pair<LossTable>(parts, x, y, k, j, cap, budget);
+            }
             if (pair_feasible(parts, px, py, k, j, budget, 160, rev)) return budget;
             if (budget >= 6) {
                 for (auto mode : {Witness::FinalUnits, Witness::LocalDoublings})

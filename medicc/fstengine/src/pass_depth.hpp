@@ -9,23 +9,30 @@ namespace passes {
 // conditional on those two depths and the input and output symbols.
 // Consecutive pairs can forget which stages held the intervals. This
 // gives a lower bound, never a feasible score.
-template <int Buckets, bool Saturation> struct DepthProjection {
+template <int Buckets, bool Saturation, int LossLevels = 1> struct DepthProjection {
     static constexpr int levels = Buckets;
     static constexpr bool marked = Saturation;
-    static constexpr int D = levels * (marked ? 2 : 1), N = 9 * D;
+    static constexpr int D = levels * (marked ? 2 * LossLevels : 1), N = 9 * D;
 
-    // The wider projection also remembers whether D or a subsequent S
-    // reached the cap during the final block. A constant positive output
+    // The wider projection also remembers whether any D or S reached
+    // the cap, including before the final WGD. A constant positive output
     // opposite a varying child can arise from just such a plateau. Keeping
     // this bit prevents two neighbouring cuts from assuming incompatible
     // saturation histories at the same depth.
     static int advance(int h, int state, int depth, int input, int output) {
         int d = std::min(levels - 1, state % levels + depth);
         if constexpr (marked) {
-            bool hit = state >= levels;
-            if (h && h % stages == 0) hit = input == 8;
+            bool hit = (state / levels) % 2;
+            if (h && h % stages == 0) hit |= input == 8;
             if (h % stages % 3 == 2 && depth && output == 8) hit = true;
             if (hit) d += levels;
+            if constexpr (LossLevels > 1) {
+                // Keep the number of open losses in the final B. On
+                // a WGD boundary the new B starts with its own losses.
+                int losses = h % stages ? state / (2 * levels) : 0;
+                if (h % stages % 3 == 0) losses += depth;
+                d += 2 * levels * std::min(LossLevels - 1, losses);
+            }
         }
         return d;
     }
@@ -48,7 +55,7 @@ template <int Buckets, bool Saturation> struct DepthProjection {
         std::memset(single, 255, sizeof single);
         for (int a = 0; a < 9; ++a)
             for (int b = a; b < 9; ++b) {
-                Matrix buf[2];
+                auto buf = std::make_unique<Matrix[]>(2);
                 std::memset(buf[0], 255, sizeof buf[0]);
                 buf[0][a * D][b * D] = 0;
                 for (int h = 0; h < 3 * stages; ++h) {
@@ -79,8 +86,7 @@ template <int Buckets, bool Saturation> struct DepthProjection {
                         // the bins transposes the matrix.
                         if (a != b) {
                             for (int u = 0; u < N; ++u)
-                                for (int v = 0; v < N; ++v)
-                                    edge[j][b][a][v][u] = next[u][v];
+                                for (int v = 0; v < N; ++v) edge[j][b][a][v][u] = next[u][v];
                         } else
                             for (int u = 0; u < N; ++u)
                                 if (!next[u][u]) single[j][a][u / D][u % D] = u % levels;
@@ -92,13 +98,14 @@ template <int Buckets, bool Saturation> struct DepthProjection {
 
 using DepthTable = DepthProjection<7, false>;
 using PlateauTable = DepthProjection<11, true>;
+using LossTable = DepthProjection<9, true, 5>;
 
 template <class Table = DepthTable> inline const Table &depth_table(const Primitives &p) {
     if (p.doubled[8] < 0) {
-        static const Table uncapped(p);
-        return uncapped;
+        static const auto uncapped = std::make_unique<const Table>(p);
+        return *uncapped;
     }
-    static const Table capped(p);
-    return capped;
+    static const auto capped = std::make_unique<const Table>(p);
+    return *capped;
 }
 } // namespace passes

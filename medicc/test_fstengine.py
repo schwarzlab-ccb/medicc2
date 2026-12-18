@@ -785,6 +785,19 @@ def test_passes_pair_plateaus_and_common_zeros():
         assert model.score(y[::-1] + 'X0', x[::-1] + 'X0') == 10
 
 
+def test_passes_pair_two_wgd_proof():
+    # The earlier exact search scored this Poisson(8) chromosome at 10
+    # local events with two WGDs on the left and none on the right.
+    # Each independent 4/1 chromosome costs at least one local event for
+    # every other WGD choice, so 13 of them force that combination.
+    x = '00246422244455' + 'X4' * 13
+    y = '32222223223223' + 'X1' * 13
+    with Model(ModelConfig(x2_gain=True)) as model:
+        assert model.score(x, y) == 12
+        model.clear()
+        assert model.score(y[::-1], x[::-1]) == 12
+
+
 def test_passes_intervals():
     s = medicc.create_symbol_table(8, 'X')
     one = medicc.create_1step_x2_gain_fst(s)

@@ -53,12 +53,22 @@ a lower bound on that cost. It keeps the parent CN and the total open
 interval count on each arm. The small table groups depths of six or more.
 For pairs with at least twelve compressed bins and a budget of at least
 seven, the wider table groups depths of ten or more and also records
-whether the last D or a later S reached copy number eight. With zero
-WGDs this flag records any S reaching eight. Both tables are initialized
-on first use per cap mode. At each boundary the bound may choose a new assignment of
+whether any D or S reached copy number eight. An earlier doubling can
+flatten a segment even if later losses bring it below eight before a WGD.
+At each boundary the bound may choose a new assignment of
 those counts to stages. Every real history is still represented, so this
 relaxation can only decrease the minimum. The depth buckets never limit
 the actual histories searched.
+
+When the first short searches with a WGD and the wider table fail at
+a budget of at least nine events, the solver can retry that budget
+with a more detailed bound. A small surviving set can otherwise hide
+millions of candidate transitions. It tracks the number of open losses
+in the final B, counting four or more together. Total depth is grouped
+from eight upwards. The table uses about 152 MiB per cap mode, shared
+by threads and initialized on demand. To bound temporary storage, this
+restart is used only for chromosomes with at most 128 compressed bins.
+The usual exact search continues on longer chromosomes.
 
 The search tests integer budgets in increasing order. Small forward and
 reverse beams can establish feasibility by finding a concrete path. Extra
@@ -70,6 +80,21 @@ next budget. The two sides can meet within a chromosome because an
 interval spanning the cut pays only for the difference in active counts.
 A zero bin can carry an unchanged count across the cut. For very short
 chromosomes and small budgets the original message search is cheaper.
+
+The two frontiers can also rule out a candidate before they meet.
+By the triangle inequality, the cost of the unprocessed gap is at
+least the Hamming distance between its endpoint keys. If no opposite
+key can be reached within the remaining budget, the candidate cannot
+be part of a solution. The same calculation detects a cheaper state
+that dominates a candidate in its own layer.
+
+For a candidate q, stored key v and remaining boundary budget R, the
+test is `cost(v) + |v xor q| <= R`. Group stored keys by their number
+of openings `o = (cost(v) + |v|) / 2`. Within a group the test reduces
+to `|v & q| >= o + ceil((|q| - R) / 2)`. A bit matrix evaluates this
+threshold for 64 keys at a time. For fewer than 96 stored keys or
+more than 15 active intervals in q the implementation uses a direct
+scan. Both paths evaluate the same inequality.
 
 ### Reductions specific to scalar distances with a free ancestor
 
