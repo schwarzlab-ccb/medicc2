@@ -1,0 +1,88 @@
+// Stress the bounded decision-diagram memo, including a miss when every
+// cache slot is occupied. Run with a timeout (see segmental_passes.md).
+#include "../medicc/fstengine/src/fstengine.cpp"
+#include <random>
+#include <iostream>
+
+static int check_cache() {
+    using namespace passes::diagram;
+    Memo memo;
+    Link hit;
+    constexpr int n = 1 << 18;
+    std::vector<bool> filled(n);
+    int left = n;
+    for (int i = 0; i < n; ++i) memo.put(i, {i, i % 61});
+    for (int i = n; left && i < 20000000; ++i) {
+        auto slot = mix(i + 1) & (n - 1);
+        if (!filled[slot]) {
+            --left;
+            filled[slot] = true;
+        }
+        memo.put(i, {i, i % 61});
+        if (!memo.get(i, hit) || hit.id != i || hit.cost != i % 61) return 1;
+    }
+    if (left || memo.get(30000000, hit)) return 1;
+    for (int i = 0; i < 5000000; ++i)
+        if (memo.get(i, hit) && (hit.id != i || hit.cost != i % 61)) return 1;
+    memo.clear();
+    if (memo.get(0, hit)) return 1;
+    memo.put(0, {5, 37});
+    if (!memo.get(0, hit) || hit.id != 5 || hit.cost != 37) return 1;
+    return 0;
+}
+
+// Exercise the diagram directly, including budgets at which production
+// dispatch would return early on a witness. Width zero makes the reference
+// enumerate the unrestricted frontier using just the small depth bound.
+static bool check_pairs(const passes::Primitives &parts) {
+    using namespace passes;
+    std::mt19937 rng(249069);
+    int matched[2] = {};
+    for (int t = 0; t < 1000; ++t) {
+        int n = 1 + rng() % 8, k = rng() % 3, j = rng() % 3;
+        std::string x, y;
+        for (int i = 0; i < n; ++i) {
+            int a = rng() % 9, b = rng() % 9;
+            if (t % 2) {
+                // Bias half the pairs towards a cheap feasible history.
+                int parent = 1 + rng() % 2;
+                if (rng() % 5) a = parent << k;
+                if (rng() % 5) b = parent << j;
+            }
+            if (t % 5 == 1) a = 0;
+            if (t % 5 == 2) b = 0;
+            if (!a && !b) continue;
+            x += '0' + a;
+            y += '0' + b;
+        }
+        if (x.empty()) continue;
+        int budget = rng() % 5;
+        auto simple = estimates<DepthTable>(parts, x, y, k, j, budget);
+        bool expected = pair_feasible(parts, x, y, k, j, budget, 0, simple);
+        auto detailed = estimates<LossTable>(parts, x, y, k, j, budget);
+        bool actual = diagram::feasible(parts, x, y, k, j, budget, detailed);
+        bool witness = diagram::feasible(parts, x, y, k, j, budget, detailed, diagram::Trial::LastA) ||
+                       diagram::feasible(parts, x, y, k, j, budget, detailed, diagram::Trial::LastASA);
+        if (actual != expected || (witness && !expected)) {
+            std::cerr << "Mismatch for " << x << " / " << y << ", WGDs " << k << ", " << j
+                      << ", budget " << budget << ", expected " << expected << '\n';
+            return false;
+        }
+        ++matched[expected];
+    }
+    std::cout << matched[1] << " feasible and " << matched[0] << " infeasible checks passed.\n";
+    return matched[0] && matched[1];
+}
+
+int main() {
+    if (check_cache()) {
+        std::cerr << "Memo cache check failed.\n";
+        return 1;
+    }
+    std::cout << "Cache collisions, full-table miss and reuse passed.\n";
+    for (bool cap : {true, false}) {
+        auto m = load_model("medicc/objects/ancestral_parts.txt", cap, true);
+        std::cout << (cap ? "Capped " : "Uncapped ") << std::flush;
+        if (!check_pairs(*m.passes)) return 1;
+    }
+}

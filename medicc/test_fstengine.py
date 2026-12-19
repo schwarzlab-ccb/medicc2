@@ -579,6 +579,18 @@ def test_scheduler_is_independent_of_cores():
     assert results[0] == results[1] == {'a': '11X1', 'b': '22X1', 'r': '11X1'}
 
 
+def test_segmental_pairwise_split_rows():
+    # Non-divisible ranges, repeated profiles and a fragmented row in
+    # the middle. Job order must not affect sample order or distances.
+    samples = {f's{i}': f'{i % 3 + 1}11X{i % 2 + 1}' for i in range(55)}
+    samples['s4'] = '121X1'
+    config = ModelConfig(x2_gain=True)
+    one = pairwise_distances(samples, config, n_cores=1)
+    many = pairwise_distances(samples, config, n_cores=3)
+    assert list(many.index) == list(many.columns) == list(samples)
+    pd.testing.assert_frame_equal(one, many)
+
+
 def test_read_fst_selects_the_model():
     assert medicc.io.read_fst() == ModelConfig()
     assert medicc.io.read_fst(no_wgd=True, total_copy_numbers=True) == ModelConfig(True, True)
@@ -814,6 +826,37 @@ def test_passes_pair_two_wgd_proof():
         assert model.score(x, y) == 12
         model.clear()
         assert model.score(y[::-1], x[::-1]) == 12
+
+
+def test_passes_pair_dense_loss_bound():
+    # The original exhaustive solver needed 11 local events at (0, 2).
+    # Independent 1/4 chromosomes force that WGD choice. Exercise the
+    # opposite scan direction and the free-parent rule for shared zeros.
+    a, b = '111200011322222', '535556551110424'
+    with Model(ModelConfig(x2_gain=True)) as model:
+        for x, y in [(a, b), (a[::-1], b[::-1]), ('0'.join(a), '0'.join(b))]:
+            model.clear()
+            assert model.score(x + 'X1' * 18, y + 'X4' * 18) == 13
+
+
+def test_passes_linked_chromosomes():
+    # The first join ties (0, 0) and (0, 1) WGDs. The six optimal
+    # profiles are not closed under recombination at X. Enumerating
+    # one-bin costs at each fixed WGD count gives six parent ties too.
+    with Model(ModelConfig(x2_gain=True)) as model:
+        x, y, z = [model.string(word) for word in ('2X3X7X6', '4X4X8X6', '8X8X1X1')]
+        child = model.join(x, y)
+        parent = model.join(child, z)
+        assert child.offset == 3 and parent.offset == 12
+        for word in ('2X2X7X3', '2X3X7X3', '2X3X7X6', '2X3X8X6', '2X4X7X6', '2X4X8X6'):
+            assert model.resolve(word, child) == (word, 3)
+        assert model.resolve('2X2X8X6', child)[1] > 3
+        for a in '12':
+            for b in '123':
+                word = f'2X4X{a}X{b}'
+                assert model.resolve(word, parent) == (word, 12)
+        for message in (parent, child, x, y, z):
+            message.close()
 
 
 def test_passes_intervals():

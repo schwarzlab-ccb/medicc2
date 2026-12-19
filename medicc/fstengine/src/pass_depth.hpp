@@ -108,4 +108,41 @@ template <class Table = DepthTable> inline const Table &depth_table(const Primit
     static const auto capped = std::make_unique<const Table>(p);
     return *capped;
 }
+
+// Use exactly the same projection for concrete interval assignments
+// as in the two-bin dynamic program. A zero can carry nonzero depths.
+template <class Table> inline int marked_depth(const Primitives &p, const Key &key, int k, int z) {
+    int state = 0;
+    for (int h = 0; h < (k + 1) * stages; ++h) {
+        if (h && !(h % stages)) z = p.doubled[z];
+        int a = active(key, h), v = z;
+        if (a && z) {
+            switch (h % stages % 3) {
+            case 0:
+                v = std::max(0, z - a);
+                break;
+            case 1:
+                v = z + a;
+                break;
+            case 2:
+                v = p.doubled[z];
+                break;
+            }
+        }
+        state = Table::advance(h, state, a, z, v);
+        z = v;
+    }
+    return state;
+}
+
+// Small chromosomes only need the scalar depth table. The wider
+// table is built lazily, once per cap mode, for more difficult pairs.
+template <class Table> struct Estimate {
+    static constexpr int D = Table::levels;
+    int tail[9][D][D];
+    // The coarse tail is sufficient for the parity test. Keep the
+    // stronger, marked cost for checking a concrete pair of keys.
+    int marked[Table::marked ? 9 : 1][Table::marked ? Table::D : 1][Table::marked ? Table::D : 1];
+    int low[9], best;
+};
 } // namespace passes

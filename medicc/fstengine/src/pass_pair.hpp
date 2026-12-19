@@ -2,21 +2,56 @@
 #include "pass_messages.hpp"
 #include <unordered_set>
 #include <type_traits>
-#include "pass_depth.hpp"
+#include "pass_diagram.hpp"
 
 namespace passes {
-// Small chromosomes only need the scalar depth table. The wider
-// table is built lazily, once per cap mode, for more difficult pairs.
-template <class Table> struct Estimate {
-    static constexpr int D = Table::levels;
-    int tail[9][D][D];
-    // The coarse tail is sufficient for the parity test. Keep the
-    // stronger, marked cost for checking a concrete pair of keys.
-    int marked[Table::marked ? 9 : 1][Table::marked ? Table::D : 1][Table::marked ? Table::D : 1];
-    int low[9], best;
-};
 struct Label {
     int z, a, b, cost;
+};
+
+// Dense loss labels make the direct loop over all label pairs expensive.
+// At a given bin each child symbol is fixed. Each next label thus has
+// exactly one right-to-left edge row per parent and arm. Use the transpose
+// symmetry of the edge tables to access that row contiguously.
+struct LossRelaxation {
+    static constexpr int N = LossTable::D;
+    static constexpr int pad = (N + 15) / 16 * 16;
+    static constexpr int none = 10000;
+    using Costs = uint16_t[pad];
+    Costs rows[N];
+    // Pull a pair of neighbouring children through one relaxed transition.
+    // For given current parent z group the remote labels by (parent, left).
+    // First minimize over the remote right arm, then over the remote left.
+    void compute(const LossTable &t, const std::vector<Label> &next,
+                int k, int j, int z, int u, int v) {
+        struct Group { int parent, left; };
+        int idx[9][N] = {};
+        Costs temp[9 * N];
+        Group group[9 * N];
+        int n = 0;
+        for (const auto &q : next) {
+            int &g = idx[q.z][q.a % N];
+            if (!g) {
+                group[n] = {q.z, q.a};
+                std::fill_n(temp[n], N, none);
+                g = ++n;
+            }
+            auto &dst = temp[g - 1];
+            auto src = t.edge[j][q.z][z][q.b] + v * N;
+            for (int b = 0; b < N; ++b)
+                dst[b] = std::min<uint16_t>(dst[b], q.cost + src[b]);
+        }
+        for (int a = 0; a < N; ++a) {
+            auto &row = rows[a];
+            std::fill_n(row, N, none);
+            if (t.single[k][z][u][a] == 255) continue;
+            for (int g = 0; g < n; ++g) {
+                int add = t.edge[k][z][group[g].parent][u * N + a][group[g].left];
+                for (int b = 0; b < N; ++b)
+                    row[b] = std::min<uint16_t>(row[b], temp[g][b] + add);
+            }
+        }
+    }
 };
 
 template <class Table>
@@ -26,12 +61,23 @@ inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std
     constexpr int D = Table::levels, N = Table::D;
     std::vector<Estimate<Table>> suffix(x.size());
     std::vector<Label> next, here;
+    std::unique_ptr<LossRelaxation> dense;
     for (int i = int(x.size()) - 1; i >= 0; --i) {
         auto &s = suffix[i];
         s.best = INF;
         here.clear();
         int u = x[i] - '0', v = y[i] - '0';
         for (int z = 0; z < 9; ++z) {
+            // The 255 sentinel exceeds twice the cap here. All finite
+            // sums fit in uint16_t, with room for two edge costs.
+            bool use_dense = false;
+            if constexpr (std::is_same_v<Table, LossTable>) {
+                use_dense = next.size() > 128 && cap <= 60;
+                if (use_dense) {
+                    if (!dense) dense = std::make_unique<LossRelaxation>();
+                    dense->compute(t, next, k, j, z, u, v);
+                }
+            }
             s.low[z] = INF;
             for (auto &row : s.tail[z]) std::fill_n(row, D, INF);
             if constexpr (Table::marked)
@@ -44,6 +90,8 @@ inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std
                     int best = INF;
                     if (i + 1 == int(x.size()))
                         best = depth;
+                    else if (use_dense)
+                        best = dense->rows[a][b];
                     else
                         for (const auto &q : next) {
                             if (q.cost >= best) break;
@@ -68,32 +116,6 @@ inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std
         next.swap(here);
     }
     return suffix;
-}
-
-// Use exactly the same projection for concrete interval assignments
-// as in the two-bin dynamic program. A zero can carry nonzero depths.
-template <class Table> inline int marked_depth(const Primitives &p, const Key &key, int k, int z) {
-    int state = 0;
-    for (int h = 0; h < (k + 1) * stages; ++h) {
-        if (h && !(h % stages)) z = p.doubled[z];
-        int a = active(key, h), v = z;
-        if (a && z) {
-            switch (h % stages % 3) {
-            case 0:
-                v = std::max(0, z - a);
-                break;
-            case 1:
-                v = z + a;
-                break;
-            case 2:
-                v = p.doubled[z];
-                break;
-            }
-        }
-        state = Table::advance(h, state, a, z, v);
-        z = v;
-    }
-    return state;
 }
 
 // A positive chromosome never passes through zero. Cancel simultaneous
@@ -259,6 +281,9 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
     Frontier f[2] = {{PairState{}}, {PairState{}}}, after;
     std::unordered_set<PairState, PairHash> seen;
     std::vector<PairBin> bins;
+    // A witness is optional. Its width alone does not bound the number
+    // of rejected interval combinations examined while filling it.
+    int trials = 50000;
     int lo = 0, hi = int(x.size()) - 1;
     while (lo <= hi) {
         bool back = prefix && f[0].size() > f[1].size();
@@ -305,6 +330,7 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
                                 !allows(t, z, left_depth, q.depth - left_depth, a, delta - a, 2 * budget - d))
                                 continue;
                             bool stop = bin.left.each(z, a, [&](const Key &lhs) {
+                                if (width && --trials <= 0) return true;
                                 if (!witness_stages(lhs, mode)) return false;
                                 // Low bits of the first L and G count fields
                                 // indicate any initial loss or gain. With a
@@ -316,6 +342,7 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
                                                    (!positive_y && (lhs[0] & 1))))
                                     return false;
                                 return bin.right.each(z, delta - a, [&](const Key &rhs) {
+                                    if (width && --trials <= 0) return true;
                                     if (!witness_stages(rhs, mode)) return false;
                                     if (positive_y && (!canonical_gains(rhs) || (rhs[0] & 256) ||
                                                        (!positive_x && (rhs[0] & 1))))
@@ -372,6 +399,7 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
                                 });
                             });
                             if (stop) {
+                                if (trials <= 0) return false;
                                 if (last) return true;
                                 goto advance;
                             }
@@ -413,6 +441,9 @@ inline bool pair_feasible(const Primitives &parts, const std::string &x, const s
 // charges the same boundaries: changes across zero runs are moved to
 // the next informative bin. When two frontiers meet, the Hamming
 // distance of their unary keys charges the outstanding boundaries.
+inline double loss_search(const Primitives &, const std::string &, const std::string &, int, int,
+                          double, int);
+
 template <class Table>
 inline double search_pair(const Primitives &parts, const std::string &x, const std::string &y, int k, int j,
                           double cap, int first_budget = 0) {
@@ -433,9 +464,9 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
             // A small frontier can hide millions of discarded transitions.
             // Upgrade before enumeration, after cheap attempts at a witness.
             // The cap on temporary storage only chooses between exact solvers.
-            if constexpr (std::is_same_v<Table, PlateauTable>) {
-                if (budget >= 9 && (k || j) && x.size() <= 128)
-                    return search_pair<LossTable>(parts, x, y, k, j, cap, budget);
+            if constexpr (!std::is_same_v<Table, LossTable>) {
+                if (budget >= 7 && (k || j || budget >= 10) && x.size() <= 128)
+                    return loss_search(parts, x, y, k, j, cap, budget);
             }
             if (pair_feasible(parts, px, py, k, j, budget, 160, rev)) return budget;
             if (budget >= 6) {
@@ -447,10 +478,38 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
                     return budget;
             }
         }
+        if constexpr (std::is_same_v<Table, LossTable>) {
+            if (budget <= 30) {
+                // Try progressively longer suffixes before each WGD.
+                // At high budgets a single S there can avoid a very
+                // large full diagram. Neither trial can reject a budget.
+                if (budget >= 9 && (k || j)) {
+                    if (diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::LastA))
+                        return budget;
+                    if (budget >= 14 &&
+                        diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::LastASA))
+                        return budget;
+                }
+                if (diagram::feasible(parts, x, y, k, j, budget, suffix)) return budget;
+                continue;
+            }
+        }
         if (pair_feasible(parts, x, y, k, j, budget, 0, suffix, rev.empty() ? nullptr : &rev)) return budget;
     }
     return infinity;
 }
+// Limit the dense relaxation to the next few budgets. Rebuild it
+// before exceeding that range, so no clipped estimate is reused.
+inline double loss_search(const Primitives &p, const std::string &x, const std::string &y,
+                          int k, int j, double cap, int first) {
+    for (;;) {
+        double horizon = first <= 30 ? std::min(cap, double(first + 2)) : cap;
+        double result = search_pair<LossTable>(p, x, y, k, j, horizon, first);
+        if (std::isfinite(result) || horizon >= cap) return result;
+        first = int(horizon) + 1;
+    }
+}
+
 inline double pair_cost(const Model &m, const std::string &x, const std::string &y, int k, int j,
                         double cap) {
     if (cap < 0 || x.empty()) return cap < 0 ? infinity : 0.;

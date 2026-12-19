@@ -1,0 +1,313 @@
+#pragma once
+
+#include "pass_depth.hpp"
+
+// For expensive scalar pairs, store the restricted distance function
+// on the active interval counts as an edge-weighted decision diagram.
+// Each level reads one count.
+// Entries below a common node have the same residual cost function.
+namespace passes::diagram {
+constexpr int absent = 100000;
+struct Link {
+    int id = 0, cost = absent;
+    Link add(int delta) const { return cost == absent ? Link{} : Link{id, cost + delta}; }
+    bool operator==(const Link &r) const { return id == r.id && cost == r.cost; }
+};
+using Node = std::array<Link, 9>;
+
+inline uint64_t mix(uint64_t x) {
+    x ^= x >> 32;
+    x *= UINT64_C(0xd6e8feb86659fd93);
+    x ^= x >> 32;
+    return x;
+}
+
+// The interning index stores node numbers. The two operation caches
+// store the full argument key as well, so collisions cannot change a score.
+class Memo {
+    struct Slot {
+        uint64_t key = 0;
+        Link value;
+    };
+    static constexpr size_t limit = 1u << 18;
+    std::vector<Slot> slots;
+    size_t used = 0;
+    size_t locate(uint64_t key) const {
+        auto i = mix(key) & (slots.size() - 1);
+        // At the limit use a direct-mapped cache for both lookups and
+        // insertions. A full table has no empty slot to end a probe.
+        if (slots.size() == limit) return i;
+        while (slots[i].key && slots[i].key != key) i = (i + 1) & (slots.size() - 1);
+        return i;
+    }
+  public:
+    bool get(uint64_t key, Link &v) const {
+        if (slots.empty()) return false;
+        const auto &s = slots[locate(key + 1)];
+        if (s.key != key + 1) return false;
+        v = s.value;
+        return true;
+    }
+    void put(uint64_t key, Link v) {
+        if (slots.size() < limit && 2 * used >= slots.size()) {
+            std::vector<Slot> old;
+            old.swap(slots);
+            slots.resize(std::max<size_t>(16, 2 * old.size()));
+            for (auto s : old)
+                if (s.key) slots[locate(s.key)] = s;
+        }
+        auto &slot = slots[locate(key + 1)];
+        if (!slot.key) ++used;
+        slot = {key + 1, v};
+    }
+    void clear() {
+        for (auto &s : slots) s.key = 0;
+        used = 0;
+    }
+};
+
+// For an input zero, any count can be carried through without affecting
+// output. If a loss gives zero, its permissible counts form [input,8].
+// Allow any such value here. Projecting the previous count onto that
+// interval at each bin recovers the primitive's carry rule at no extra
+// total variation (the excess distance telescopes to the next bin).
+struct Maps {
+    // op, whether followed by a WGD, direction, count, input mask
+    uint16_t next[3][2][2][9][512] = {};
+    explicit Maps(const Primitives &p) {
+        for (int op = 0; op < 3; ++op)
+            for (int wgd = 0; wgd < 2; ++wgd)
+                for (int d = 0; d <= bits[op]; ++d) {
+                    auto &f = next[op][wgd][0][d], &r = next[op][wgd][1][d];
+                    for (int z = 0; z < 9; ++z)
+                        for (int q = 0; q <= bits[op]; ++q)
+                            for (auto t : p.table[op][q][z]) {
+                                if (t.depth != d) continue;
+                                int v = wgd ? p.doubled[t.value] : t.value;
+                                if (v < 0) continue;
+                                f[1 << z] |= 1 << v;
+                                r[1 << v] |= 1 << z;
+                            }
+                    for (int s = 1; s < 512; ++s) {
+                        f[s] = f[s & -s] | f[s & (s - 1)];
+                        r[s] = r[s & -s] | r[s & (s - 1)];
+                    }
+                }
+    }
+};
+inline const Maps &maps(const Primitives &p) {
+    if (p.doubled[8] < 0) {
+        static const Maps uncapped(p);
+        return uncapped;
+    }
+    static const Maps capped(p);
+    return capped;
+}
+
+// A trial restricts each pre-WGD block to the indicated suffix. The
+// final block is always complete. Only Full can certify infeasibility.
+enum class Trial { Full, LastA, LastASA };
+
+class Layer {
+    std::vector<Node> nodes;
+    std::vector<int> index;
+    Memo sums, visited;
+    const uint16_t (*step)[512] = nullptr;
+    int n = 0;
+    bool left = false, pivot = false, exclude_next = false, loss = false;
+
+    size_t hash(const Node &v) const {
+        uint64_t code = 0;
+        for (int i = 0; i < n; ++i)
+            code = code * 33456743 + uint64_t(v[i].id) * 129 + v[i].cost;
+        return mix(code) & (index.size() - 1);
+    }
+    Link intern(Node &v) {
+        int base = absent;
+        for (int i = 0; i < n; ++i) base = std::min(base, v[i].cost);
+        if (base == absent) return {};
+        for (int i = 0; i < n; ++i)
+            if (v[i].cost != absent) v[i].cost -= base;
+        if (2 * nodes.size() >= index.size()) {
+            index.assign(std::max<size_t>(16, 2 * index.size()), -1);
+            for (int id = 0; id < int(nodes.size()); ++id) {
+                size_t i = hash(nodes[id]);
+                while (index[i] >= 0) i = (i + 1) & (index.size() - 1);
+                index[i] = id;
+            }
+        }
+        size_t i = hash(v);
+        while (index[i] >= 0) {
+            if (nodes[index[i]] == v) return {index[i], base};
+            i = (i + 1) & (index.size() - 1);
+        }
+        int id = int(nodes.size());
+        index[i] = id;
+        nodes.push_back(v);
+        return {id, base};
+    }
+
+    // Tropical sum, i.e. the cheaper path for each count vector.
+    Link merge(Link x, Link y) {
+        if (x.cost > y.cost || (x.cost == y.cost && x.id > y.id)) std::swap(x, y);
+        if (x.id == y.id || y.cost == absent) return x;
+        int extra = y.cost - x.cost;
+        uint64_t key = (uint64_t(x.id) << 36) | (uint64_t(y.id) << 8) | extra;
+        Link w;
+        bool cacheable = x.id < (1 << 28) && y.id < (1 << 28);
+        if (!cacheable || !sums.get(key, w)) {
+            Node v;
+            for (int i = 0; i < n; ++i)
+                v[i] = (this + 1)->merge(nodes[x.id][i], nodes[y.id][i].add(extra));
+            w = intern(v);
+            if (cacheable) sums.put(key, w);
+        }
+        return w.add(x.cost);
+    }
+
+  public:
+    void setup(const Maps &ops, int h, int k, bool backwards, bool positive, bool other, Trial trial) {
+        left = backwards;
+        pivot = !left && !h;
+        int op = h % stages % 3;
+        n = bits[op] + 1;
+        if (positive && (h == 1 || (!h && !other))) n = 1;
+        if (trial != Trial::Full && h / stages < k) {
+            int keep = trial == Trial::LastA ? 2 : 5;
+            if (h % stages < stages - keep) n = 1;
+        }
+        exclude_next = (positive && op == (left ? 1 : 0)) || (left && !h);
+        loss = op == 0 && h / stages == k;
+        step = ops.next[op][h % stages == stages - 1 && h / stages < k][left];
+    }
+    size_t size() const { return nodes.size(); }
+    void zero() {
+        Node v;
+        v[0] = {0, 0};
+        nodes.push_back(v);
+    }
+    void reset() {
+        nodes.clear();
+        std::fill(index.begin(), index.end(), -1);
+        sums.clear();
+        visited.clear();
+    }
+    void prepare_filter() { visited.clear(); }
+
+    // On the left arm walk from the observation back to the possible
+    // parents. On the right walk forward from this same set. A state
+    // in 'nearer' can also be reached by changing a strict subset of the
+    // interval boundaries. Such a solution dominates the longer move:
+    // defer the omitted changes until the following bin (triangle inequality).
+    Link advance(int id, int mask, int target, const Layer *old, int budget, bool end,
+                 bool locked = false, int nearer = 0) {
+        if (!n) return (mask & ~nearer & target) ? Link{0, 0} : Link{};
+        uint64_t key = (uint64_t(id) << 28) | (nearer << 19) | (mask << 10) | (locked << 8) | budget;
+        Link w;
+        if (visited.get(key, w)) return w;
+        Node v;
+        for (int d = 0; d < (locked ? 1 : n); ++d) {
+            int m = step[d][mask], prev = step[d][nearer];
+            if (!(m & ~prev)) continue;
+            for (int q = 0; q < n; ++q) {
+                auto p = old->nodes[id][q];
+                int cost = p.cost + std::abs(d - q) + (end ? d : 0);
+                if (cost > budget) continue;
+                int alt = prev;
+                for (int l = q; l != d; l += q < d ? 1 : -1)
+                    alt |= step[l][mask | nearer];
+                if (!(m & ~alt)) continue;
+                auto z = (this + 1)->advance(p.id, m, target, old + 1, budget - cost,
+                                             end, d && exclude_next, alt);
+                if (z.cost != absent) v[d] = (this + 1)->merge(v[d], z.add(cost));
+            }
+        }
+        w = intern(v);
+        visited.put(key, w);
+        return w;
+    }
+
+    // Restrict the diagram to states that can still close within the
+    // budget. The set at the pivot may include parents that will not
+    // reach the right observation. Minimizing over that superset and
+    // both saturation flags is conservative.
+    Link filter(int id, int mask, int target, const Estimate<LossTable> &t, int room,
+                int a = 0, int b = 0, int la = 0, int lb = 0, int parents = 0) {
+        if (room < a + b) return {};
+        if (!n) {
+            if (!(mask & target)) return {};
+            constexpr int D = LossTable::levels;
+            int x = std::min(D - 1, a) + 2 * D * la;
+            int y = std::min(D - 1, b) + 2 * D * lb;
+            for (int z = 0; z <= 8; ++z)
+                if (parents & (1 << z))
+                    for (int da : {0, D})
+                        for (int db : {0, D})
+                            if (t.marked[z][x + da][y + db] <= room) return {0, 0};
+            return {};
+        }
+        if (pivot) parents = mask;
+        // The fields below use fewer than 39 bits altogether. Bypass
+        // memoization if the remaining 25 cannot hold the node number.
+        bool cacheable = id < (1 << 25);
+        uint64_t key = ((((((uint64_t(id) * 512 + mask) * 512 + parents) * 64 + room)
+                            * 32 + a) * 32 + b) * 5 + la) * 5 + lb;
+        Link w;
+        if (cacheable && visited.get(key, w)) return w;
+        Node v;
+        for (int d = 0; d < n; ++d) {
+            auto p = nodes[id][d];
+            if (p.cost <= room) {
+                int l = loss ? d : 0;
+                v[d] = (this + 1)->filter(p.id, step[d][mask], target, t, room - p.cost,
+                                         a + (left ? d : 0), b + (left ? 0 : d),
+                                         std::min(4, la + (left ? l : 0)),
+                                         std::min(4, lb + (left ? 0 : l)), parents).add(p.cost);
+            }
+        }
+        w = intern(v);
+        if (cacheable) visited.put(key, w);
+        return w;
+    }
+};
+
+// The caller uses this representation only up to 30 events. Thus an
+// affordable state has depth <=30 and residual boundary cost <=60.
+inline bool feasible(const Primitives &parts, const std::string &x, const std::string &y,
+                     int k, int j, int budget, const std::vector<Estimate<LossTable>> &suffix,
+                     Trial trial = Trial::Full) {
+    const auto &ops = maps(parts);
+    std::vector<Layer> a(stages * (k + j + 2) + 1), b(a.size());
+    bool px = x.find('0') == std::string::npos, py = y.find('0') == std::string::npos;
+    for (auto *v : {a.data(), b.data()}) {
+        for (int h = (k + 1) * stages - 1; h >= 0; --h) (v++)->setup(ops, h, k, true, px, py, trial);
+        for (int h = 0; h < (j + 1) * stages; ++h) (v++)->setup(ops, h, j, false, py, px, trial);
+    }
+    for (auto &t : a) t.zero();
+    Link root{0, 0};
+    for (size_t i = 0; i < x.size(); ++i) {
+        for (auto &t : b) t.reset();
+        int u = 1 << (x[i] - '0'), v = 1 << (y[i] - '0');
+        bool last = i + 1 == x.size();
+        int room = 2 * budget - root.cost - (last ? 0 : suffix[i].best);
+        if (trial != Trial::Full && !last) room = std::min(room, 3);
+        if (room < 0) return false;
+        auto w = b[0].advance(root.id, u, v, a.data(), room, last);
+        if (w.cost == absent) return false;
+        root = w.add(root.cost);
+        if (!last) {
+            for (auto &t : b) t.prepare_filter();
+            w = b[0].filter(root.id, u, v, suffix[i], 2 * budget - root.cost);
+            if (w.cost == absent) return false;
+            root = w.add(root.cost);
+        }
+        if (trial != Trial::Full) {
+            size_t nodes = 0;
+            for (const auto &level : b) nodes += level.size();
+            if (nodes > (trial == Trial::LastA ? 120000u : 240000u)) return false;
+        }
+        a.swap(b);
+    }
+    return true;
+}
+} // namespace passes::diagram

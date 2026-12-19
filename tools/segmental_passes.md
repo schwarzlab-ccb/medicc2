@@ -60,6 +60,13 @@ score. The WGD counts still apply to the entire genome. Directed branch
 scores, history reconstruction and tied ancestors retain their original
 selection rules.
 
+For multi-threaded matrices with local doubling enabled, the scheduler
+starts rows with the most changes on a single chromosome first. It splits
+the first few long rows into interleaved sets of columns so neighbouring
+comparisons can run on separate workers. Other rows stay together for
+cache reuse. Each upper-triangular pair is evaluated once and written
+to both positions in the original sample order.
+
 For each chromosome and fixed pair of WGD counts, `medicc/fstengine/src/pass_pair.hpp` computes
 a lower bound on that cost. It keeps the parent CN and the total open
 interval count on each arm. The small table groups depths of six or more.
@@ -72,15 +79,65 @@ those counts to stages. Every real history is still represented, so this
 relaxation can only decrease the minimum. The depth buckets never limit
 the actual histories searched.
 
-When the first short searches with a WGD and the wider table fail at
-a budget of at least nine events, the solver can retry that budget
-with a more detailed bound. A small surviving set can otherwise hide
-millions of candidate transitions. It tracks the number of open losses
-in the final B, counting four or more together. Total depth is grouped
+If the short searches fail, the solver can retry with a more detailed
+bound at seven events with a WGD or ten without. It counts open losses
+in the final B, grouping four or more together, and groups total depth
 from eight upwards. The table uses about 152 MiB per cap mode, shared
-by threads and initialized on demand. To bound temporary storage, this
-restart is used only for chromosomes with at most 128 compressed bins.
-The usual exact search continues on longer chromosomes.
+by threads and initialized on demand. Only chromosomes with at most
+128 compressed bins use this table. The other chromosomes keep their
+original exact search. For dense labels the implementation first minimizes
+over the next right-arm label at fixed parent and left-arm label. It then
+minimizes over the remaining labels. This changes the evaluation order
+of the same minimum. A table built for a small budget is replaced before
+the search exceeds that budget.
+
+For these hard scalar pairs up to 30 local events, `pass_diagram.hpp`
+stores the cost for every surviving vector of open counts in a weighted
+decision diagram. A path reads the left arm backwards from its observation
+to possible parent copy numbers and then the right arm forwards to its
+observation. Each level chooses one count. Subtracting the minimum outgoing
+cost and adding it to the incoming link lets nodes with identical remaining
+costs share storage. At a new bin the solver adds the absolute change from
+each prior count and keeps the pointwise minimum. The initial counts are
+zero and the last bin also pays for closing each interval. The diagram
+is used only for the scalar minimum. It does not choose between tied
+ancestral profiles or reconstruct histories.
+
+Two reductions keep this search exact.
+
+- At zero, a primitive can carry its previous count. For a loss that
+  reaches zero from a positive input the relaxed depths form an interval
+  from that input to eight. Clamping the previous depth to the allowed
+  interval gives the original carry rule. It cannot increase the total
+  variation because any excess change can be deferred to the next cut.
+- While choosing the new counts, a second copy-number mask tracks paths
+  that move strictly fewer boundaries from the previous counts. If one
+  reaches the same output, the omitted changes can be deferred at no extra
+  cost by the triangle inequality. Among minimum-cost histories choose
+  one with the smallest sequence of boundary costs in lexicographic
+  order. Such a history never needs a discarded move. The suffix test
+  minimizes over a superset of possible parents and saturation flags.
+
+A preliminary diagram tries just the last A before each WGD at budgets
+of nine or more. At fourteen or more a second trial can also use A S A
+before each WGD. Both keep the final block complete, restrict changes
+near the cheapest prefix and stop if they grow too large. Any path found
+certifies feasibility. If the trials fail, the full search still runs.
+The size and budget thresholds above select the algorithm. They impose
+no event limit on the answer.
+
+During ancestral reconstruction several chromosomes can stay linked
+by the child's tied profiles. At each X the bound follows both child
+arcs and carries the minimum remaining cost for their destination states.
+It resets the interval counts at X. This retains the dependence between
+chromosomes when estimating the cost, while the actual search continues
+to track both child states. From six events upwards, a difficult join
+can include the saturation flag in this estimate. If the frontier grows
+beyond 4,096 entries, the solver can also track the number of open losses
+in the last block. This larger projection is limited to 256 distinct
+suffix tables. It only filters future transitions and leaves the stored
+traceback intact. A large product of child states can skip an optional
+bound without dropping a path.
 
 The search tests integer budgets in increasing order. Small forward and
 reverse beams can establish feasibility by finding a concrete path. Extra
@@ -230,3 +287,19 @@ It limits each word to 47 seconds by default and stores any completed
 refinements separately in `passes_extra_chromosomes.tsv` and
 `pcawg_passes_extra.tsv`. The timing from script 18 excludes this extra run.
 Use a fresh checkpoint if the model, profiles or original bounds change.
+
+## Decision diagram regression checks
+
+The per-level operation caches grow to 262,144 slots and then use direct
+mapping. A collision can force recomputation. A miss must terminate even
+when all slots are occupied. The same test compares diagram feasibility
+with the unrestricted frontier at fixed WGD counts, with and without
+capping. With OpenFST in the active conda environment,
+run the following from the repository root.
+
+```sh
+mkdir -p build
+g++ -std=c++17 -O2 -I"$CONDA_PREFIX/include" tools/check_pair_diagram.cpp \
+    -L"$CONDA_PREFIX/lib" -Wl,-rpath,"$CONDA_PREFIX/lib" -lfst -o build/check_pair_diagram
+timeout 120 build/check_pair_diagram
+```

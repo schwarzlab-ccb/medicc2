@@ -46,13 +46,36 @@ struct RunLayers {
 // below still visits the omitted columns. Skipping columns in the bound
 // is safe by the triangle inequality for active interval vectors.
 struct MessageBounds {
-    static constexpr int d = DepthTable::D;
+    enum class Projection { Depth, Saturation, Losses };
+    static constexpr size_t plateau_limit = 512, loss_limit = 256;
     struct Tail {
-        int suffix[9][d][d], low[9], best;
+        int low[9], best;
+        std::vector<int> suffix;
+
+        template <class Table>
+        int marked(const Primitives &p, const Key &a, const Key &b, int k, int j, int z) const {
+            constexpr int n = Table::D;
+            int x = marked_depth<Table>(p, a, k, z);
+            int y = marked_depth<Table>(p, b, j, z);
+            return suffix[(z * n + x) * n + y];
+        }
+
+        int bound(const Primitives &p, const Key &a, const Key &b, int da, int db,
+                  int k, int j, int z) const {
+            constexpr int d = DepthTable::D;
+            if (suffix.size() == 9 * d * d)
+                return suffix[(z * d + std::min(d - 1, da)) * d + std::min(d - 1, db)];
+            if (suffix.size() == 9 * PlateauTable::D * PlateauTable::D)
+                return marked<PlateauTable>(p, a, b, k, j, z);
+            return marked<LossTable>(p, a, b, k, j, z);
+        }
     };
     struct Label {
         int z, x, y, cost;
     };
+    // A nonnegative option indexes a projected tail. At X no intervals
+    // survive. Encode the minimum cost of later chromosomes as -1-cost
+    // so the run cache distinguishes exits with different continuations.
     using Options = std::vector<int>;
     // Arc-pair index at each layer -> relaxed tail shared across this run.
     std::vector<Options> index;
@@ -61,36 +84,43 @@ struct MessageBounds {
     // Every projected transition can pay at most the true number of
     // endpoints between these two positions. A clipped depth bucket
     // only weakens the lower bound on closures at chromosome end.
-    void extend(const DepthTable &t, int x, int y, int k, int j, bool directed, const Options &jump,
+    template <class Table>
+    void extend(const Table &t, int x, int y, int k, int j, bool directed, const Options &jump,
                 std::vector<std::vector<Label>> &labels) {
+        constexpr int d = Table::D;
         std::vector<Label> options;
+        int terminal = jump.empty() ? 0 : INF;
         for (int dest : jump) {
+            if (dest < 0) {
+                terminal = std::min(terminal, -1 - dest);
+                continue;
+            }
             const auto &w = labels[dest];
             options.insert(options.end(), w.begin(), w.end());
         }
         std::sort(options.begin(), options.end(), [](auto a, auto b) { return a.cost < b.cost; });
         auto &s = tails.emplace_back();
         auto &list = labels.emplace_back();
+        s.suffix.resize(9 * d * d);
         s.best = INF;
         for (int z = 0; z < 9; ++z) {
             s.low[z] = INF;
             for (int da = 0; da < d; ++da)
                 for (int db = 0; db < d; ++db) {
-                    auto &best = s.suffix[z][da][db];
+                    auto &best = s.suffix[(z * d + da) * d + db];
                     best = INF;
                     if ((directed && (z != x || da)) || t.single[k][z][x][da] == 255 ||
                         t.single[j][z][y][db] == 255)
                         continue;
-                    if (options.empty())
-                        best = da + db;
-                    else
-                        for (auto q : options) {
-                            if (q.cost >= best) break;
-                            int ca = t.edge[k][z][q.z][x * d + da][q.x];
-                            int cb = t.edge[j][z][q.z][y * d + db][q.y];
-                            best = std::min(best, q.cost + ca + cb);
-                            if (best == da + db) break;
-                        }
+                    int depth = da % Table::levels + db % Table::levels;
+                    best = std::min(INF, depth + terminal);
+                    for (auto q : options) {
+                        if (q.cost >= best) break;
+                        int ca = t.edge[k][z][q.z][x * d + da][q.x];
+                        int cb = t.edge[j][z][q.z][y * d + db][q.y];
+                        best = std::min(best, q.cost + ca + cb);
+                        if (best == depth) break;
+                    }
                     list.push_back({z, x * d + da, y * d + db, best});
                     s.low[z] = std::min(s.low[z], best);
                     s.best = std::min(s.best, best);
@@ -104,24 +134,63 @@ struct MessageBounds {
     }
 
     MessageBounds(const Primitives &p, const std::vector<int> &lm, const std::vector<int> &rm, int k, int j,
-                  bool directed, const RunLayers &l, const RunLayers &r) {
+                  bool directed, const RunLayers &l, const RunLayers &r,
+                  Projection projection = Projection::Depth) {
+        if (projection == Projection::Losses)
+            build<LossTable>(p, lm, rm, k, j, directed, l, r, loss_limit);
+        else if (projection == Projection::Saturation)
+            build<PlateauTable>(p, lm, rm, k, j, directed, l, r, plateau_limit);
+        else
+            build<DepthTable>(p, lm, rm, k, j, directed, l, r, 4096);
+    }
+
+    template <class Table>
+    void build(const Primitives &p, const std::vector<int> &lm, const std::vector<int> &rm, int k, int j,
+               bool directed, const RunLayers &l, const RunLayers &r, size_t limit) {
         // Limit only the optional bound. Wide layers or large linked
         // messages keep the original unrestricted search and boundaries.
         size_t size = 0;
         for (size_t i = 0; i < lm.size(); ++i) {
             size_t a = l.width[i], b = r.width[i];
             size += a * b;
-            if (a * b > 128 || size > 150000) return;
+            if (a * b > 2048 || size > 1000000) return;
         }
         index.resize(lm.size());
-        const auto &t = depth_table(p);
+        const auto &t = depth_table<Table>(p);
         std::vector<Options> next(l.ls.states.back().size() * r.ls.states.back().size());
         std::vector<std::vector<Label>> labels;
         std::map<std::pair<int, Options>, int> cache;
+        // Minimum cost from a chromosome start, conditional on both
+        // child states. Count the openings at this boundary exactly once.
+        auto initial = [&](const Options &ids) {
+            if (ids.empty()) return 0;
+            int value = INF;
+            for (int id : ids) {
+                if (id < 0)
+                    value = std::min(value, -1 - id);
+                else
+                    for (const auto &q : labels[id])
+                        value = std::min(value, q.x % Table::levels + q.y % Table::levels + q.cost);
+            }
+            return value;
+        };
         for (int i = int(lm.size()) - 1; i >= 0; --i) {
             const auto &left = l.ls.states[i], &right = r.ls.states[i];
             std::vector<Options> here(left.size() * right.size());
             if (lm[i] == X_BIT) {
+                // A tied child can couple several chromosomes. Follow
+                // the separator arcs before resetting the interval counts.
+                for (int u : left)
+                    for (int v : right) {
+                        int cost = INF;
+                        for (fst::ArcIterator<Vec> a(l.f, u); !a.Done(); a.Next())
+                            for (fst::ArcIterator<Vec> b(r.f, v); !b.Done(); b.Next()) {
+                                int pos = l.rank[a.Value().nextstate] * int(r.ls.states[i + 1].size()) +
+                                          r.rank[b.Value().nextstate];
+                                cost = std::min(cost, initial(next[pos]));
+                            }
+                        here[l.rank[u] * right.size() + r.rank[v]].push_back(-1 - cost);
+                    }
                 next.swap(here);
                 continue;
             }
@@ -130,7 +199,6 @@ struct MessageBounds {
             // after skipping duplicates. Share their projected tails.
             if (i + 1 == int(lm.size()) || lm[i + 1] != lm[i] || rm[i + 1] != rm[i]) cache.clear();
             index[i].resize(l.width[i] * r.width[i]);
-            int cost = INF;
             for (int u : left)
                 for (int v : right) {
                     auto &choices = here[l.rank[u] * right.size() + r.rank[v]];
@@ -144,7 +212,7 @@ struct MessageBounds {
                                 cache.emplace(std::make_pair(x * 9 + y, jump), int(tails.size()));
                             int id = it->second;
                             if (fresh) {
-                                if (tails.size() >= 4096) {
+                                if (tails.size() >= limit) {
                                     index.clear();
                                     tails.clear();
                                     lower = 0;
@@ -160,13 +228,10 @@ struct MessageBounds {
                         }
                     std::sort(choices.begin(), choices.end());
                     choices.erase(std::unique(choices.begin(), choices.end()), choices.end());
-                    if (!i || lm[i - 1] == X_BIT)
-                        for (int id : choices)
-                            for (auto q : labels[id]) cost = std::min(cost, q.x % d + q.y % d + q.cost);
                 }
-            if (!i || lm[i - 1] == X_BIT) lower = std::min(INF, lower + cost);
             next.swap(here);
         }
+        if (!next.empty()) lower = initial(next.front());
     }
 };
 

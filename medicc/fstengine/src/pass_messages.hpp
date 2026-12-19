@@ -194,7 +194,7 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
     cap = std::min(cap, 2.0 * 3 * 47 * l.length);
     std::unique_ptr<RunLayers> runl, runr;
     std::unique_ptr<MessageBounds> projected;
-    bool tried = false;
+    bool tried = false, tried_wide = false, tried_losses = false;
     for (int budget = int(low); budget <= cap; ++budget) {
         // Small budgets are cheaper with the constant-time table bounds.
         if (!runl && ((budget >= 3 && l.length >= 4) || (budget >= 2 && l.length >= 12))) {
@@ -210,6 +210,19 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                 budget = std::max(budget, (projected->lower + 1) / 2);
             if (budget > cap) break;
         }
+        // For difficult joins retain the saturation bit, which can
+        // distinguish a flat amplified segment from an unmodified one.
+        if (projected && !tried_wide && !directed && budget >= 6 &&
+            projected->tails.size() <= MessageBounds::plateau_limit) {
+            tried_wide = true;
+            auto wide = std::make_unique<MessageBounds>(*m.passes, lm, rm, k, j, false, *runl, *runr,
+                                                        MessageBounds::Projection::Saturation);
+            if (!wide->index.empty()) {
+                budget = std::max(budget, (wide->lower + 1) / 2);
+                if (budget > cap) break;
+                projected = std::move(wide);
+            }
+        }
         for (int i = l.length - 1; i >= 0; --i)
             suffix[i] = suffix[i + 1] + bounds[i].cost + (bounds[i].depth > budget);
         if (suffix[0] > 2 * budget) continue;
@@ -220,6 +233,16 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
         bool failed = false;
         for (int i = 0; i < l.length; ++i) {
             auto &before = layers[i], &after = layers[i + 1];
+            // If a join grows large, also distinguish open losses after
+            // the last WGD. Only the bound on future transitions changes.
+            // Prior layers and their traceback arcs remain valid.
+            if (tried_wide && !tried_losses && before.size() > 4096 &&
+                projected->tails.size() <= MessageBounds::loss_limit) {
+                tried_losses = true;
+                auto losses = std::make_unique<MessageBounds>(*m.passes, lm, rm, k, j, false, *runl, *runr,
+                                                              MessageBounds::Projection::Losses);
+                if (!losses->index.empty()) projected = std::move(losses);
+            }
             bool last = i + 1 == l.length || lm[i + 1] == X_BIT;
             EntryIndex index;
             int upper = 2 * budget - suffix[i];
@@ -264,11 +287,9 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                                     auto push = [&](const Key &lhs) {
                                         return right.each(z, d - node.cost - a, [&](const Key &rhs) {
                                             int da = distance(lhs, {}), db = distance(rhs, {});
-                                            constexpr int max_d = MessageBounds::d - 1;
                                             if (d + da + db <= 2 * budget &&
-                                                (!tail || d + tail->suffix[z][std::min(max_d, da)]
-                                                                          [std::min(max_d, db)] <=
-                                                              2 * budget))
+                                                (!tail || d + tail->bound(*m.passes, lhs, rhs, da, db, k, j, z)
+                                                              <= 2 * budget))
                                                 index.insert(after, u, v, d, lhs, rhs, p, sym, ties);
                                             return false;
                                         });
