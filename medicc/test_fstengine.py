@@ -915,3 +915,50 @@ def test_passes_bridge_intervals():
     assert list(intervals([4, 8, 3], [8, 8, 6], capped=False)) == [(0, 1), (2, 3)]
     with pytest.raises(medicc.event_reconstruction.MEDICCEventReconstructionError):
         list(intervals([1], [4]))
+
+
+@pytest.mark.parametrize('x2_gain', [False, True])
+def test_join_independent_ties_and_empty_chromosomes(x2_gain):
+    # With WGDs disabled, two independent 1 vs 2 differences give four
+    # optimal ancestors. The middle chromosome and all Xs must be preserved.
+    with Model(ModelConfig(x2_gain=x2_gain, no_wgd=True)) as model:
+        left = model.string('X1XX2X1X')
+        right = model.string('X2XX2X2X')
+        tied = model.join(left, right)
+        assert tied.offset == 2
+        for a in '12':
+            for b in '12':
+                profile = f'X{a}XX2X{b}X'
+                assert model.resolve(profile, tied) == (profile, 2)
+        assert model.resolve('X1XX1X1X', tied)[1] > 2
+        # A singleton child agreeing with a tied child fixes the parent.
+        chosen = model.join(tied, right)
+        assert model.resolve('X2XX2X2X', chosen) == ('X2XX2X2X', 2)
+        assert model.resolve('X1XX2X1X', chosen)[1] > 2
+        for message in (chosen, tied, left, right):
+            message.close()
+
+
+def test_aligned_profiles_and_segment_validation(tmp_path):
+    path = tmp_path / 'segments.tsv'
+    rows = [('sample_id', 'chrom', 'start', 'end', 'cn_a', 'cn_b')]
+    for sample in ['b', 'a', 'diploid']:
+        for i, chrom in enumerate(['chrX', 'chrom_10', '02', 'chr2']):
+            rows.append((sample, chrom, i, i + 1, i if sample != 'diploid' else 1, 1))
+    path.write_text(''.join('\t'.join(map(str, row)) + '\n' for row in rows))
+    df = medicc.io.read_and_parse_input_data(path)
+    medicc.io.validate_input(df)
+    expected = {'a': '23|1|0|11|1|1', 'b': '23|1|0|11|1|1', 'diploid': '11|1|1|11|1|1'}
+    profiles = medicc.create_cn_str_dict(df, separator='|')
+    assert list(profiles) == list(expected) and profiles == expected
+    assert medicc.create_cn_str_dict(df.cn_a)['b'] == '23X1X0'
+    # Unused categorical chromosomes keep their empty groups.
+    missing = df[df.index.get_level_values('chrom') != 'chr10']
+    assert medicc.create_cn_str_dict(missing)['a'] == '23XX0X11XX1'
+    # Equal row counts alone are insufficient to establish alignment.
+    bad = df.reset_index()
+    bad.loc[0, 'end'] += 2
+    with pytest.raises(medicc.io.MEDICCIOError, match='different segments'):
+        medicc.io.validate_input(bad.set_index(df.index.names))
+    with pytest.raises(medicc.io.MEDICCIOError, match='different segments'):
+        medicc.io.validate_input(df.iloc[1:])

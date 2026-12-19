@@ -13,6 +13,25 @@ from medicc import plot, tools
 logger = logging.getLogger(__name__)
 
 
+def _aligned_sample_size(index):
+    """Return the common block size for sorted samples on the same unique segments."""
+    if (not isinstance(index, pd.MultiIndex) or not len(index)
+            or index.names[0] != 'sample_id' or not index.is_monotonic_increasing):
+        return None
+    samples, *segments = index.codes
+    if any((codes < 0).any() for codes in index.codes):
+        return None
+    changes = np.flatnonzero(samples[1:] != samples[:-1]) + 1
+    size = int(changes[0]) if changes.size else len(index)
+    if len(index) % size or not np.array_equal(changes, np.arange(size, len(index), size)):
+        return None
+    if not index[:size].is_unique:
+        return None
+    if any(not (codes.reshape(-1, size) == codes[:size]).all() for codes in segments):
+        return None
+    return size
+
+
 def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv', separator='X',
                               chrom_column='chrom', allele_columns=['cn_a', 'cn_b'], maxcn=8,
                               total_copy_numbers=False):
@@ -38,16 +57,25 @@ def read_and_parse_input_data(filename, normal_name='diploid', input_type='tsv',
         raise MEDICCIOError("Unknown input type, possible options are 'fasta' or 'tsv'.")
 
     input_df.columns.name = 'allele'
-    input_df_stacked = input_df.stack('allele').unstack('sample_id').T
+    normal_value = '2' if total_copy_numbers else '1'
+    size = _aligned_sample_size(input_df.index)
+    if size and not input_df.isna().any().any():
+        # A tuple keeps allele and segment boundaries even for multi-character
+        # symbols. Avoid transposing a wide, string-valued frame just for QC.
+        samples = input_df.index[::size].get_level_values('sample_id')
+        values = input_df.to_numpy().reshape(len(samples), -1)
+        duplicated_entries = pd.Series([tuple(row) for row in values]).duplicated(keep=False)
+        normal_mask = (values == normal_value).all(axis=1)
+    else:
+        profiles = input_df.stack('allele').unstack('sample_id').T
+        samples = profiles.index
+        duplicated_entries = profiles.duplicated(keep=False)
+        normal_mask = (profiles == normal_value).all(axis=1)
 
-    duplicated_entries = input_df_stacked.duplicated(keep=False)
     if duplicated_entries.any():
         logger.warning("Duplicated entries found in input data: "
-                    f"{input_df_stacked.index[duplicated_entries]}.")
-
-    normal_value = '2' if total_copy_numbers else '1'
-    normal_samples = np.setdiff1d(input_df_stacked.index[
-        (input_df_stacked == normal_value).all(axis=1)], normal_name)
+                       f"{samples[duplicated_entries]}.")
+    normal_samples = np.setdiff1d(samples[normal_mask], normal_name)
     if len(normal_samples) > 0:
         logger.warning(f"Diploid samples found in input data: {normal_samples}.")
     if len(normal_samples) == len(np.unique(input_df.index.get_level_values('sample_id'))):
@@ -149,7 +177,8 @@ def validate_input(input_df, symbol_table=None, normal_name='diploid', min_sampl
         raise MEDICCIOError("Start and end columns must be of type: integer.")
 
     # Check if all samples have same segments
-    if input_df.unstack('sample_id').isna().sum().sum() != 0:
+    if (_aligned_sample_size(input_df.index) is None or input_df.isna().any().any()) and (
+            input_df.unstack('sample_id').isna().sum().sum() != 0):
         raise MEDICCIOError("The samples have different segments!\n"
                             "Total number of unique segments: {}\n.".format(len(input_df.unstack('sample_id'))))
 

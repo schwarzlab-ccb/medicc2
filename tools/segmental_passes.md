@@ -60,6 +60,15 @@ score. The WGD counts still apply to the entire genome. Directed branch
 scores, history reconstruction and tied ancestors retain their original
 selection rules.
 
+For compressed chromosome pairs of at most 64 bins per arm, each worker
+caches all nine pairs of lower and upper bounds together. Two equal-length
+strings in arm order form the key. An exact refinement sets both bounds
+to the same value. A search that runs out of budget leaves the bounds
+unchanged unless it rules out every cost below an existing feasible
+upper bound. A worker clears this cache at 32,768 entries or when the
+caller clears the model. The same chromosome pair can therefore recur in
+different genomes without fixing either genome's WGD choice.
+
 For multi-threaded matrices with local doubling enabled, the scheduler
 starts rows with the most changes on a single chromosome first. It splits
 the first few long rows into interleaved sets of columns so neighbouring
@@ -230,6 +239,24 @@ chromosome end never increases TV.
   only where the other arm has zero initial loss.
 
 ### Preserving tied ancestors
+
+The initial bound relaxes each child to the set of possible copy numbers
+at each position. The shortest path through these sets needs only two
+adjacent layers of at most 81 copy-number pairs. At each chromosome end
+the solver adds the final boundary and rounds half the distance up before
+resetting the layer. The full search still follows both child acceptors.
+
+With zero WGDs, a zero-cost path copies its input. If one child has just
+one possible word for a piece and the other accepts it, that word is the
+unique zero-cost parent. The down-pass can likewise return a fixed parent
+word accepted by the child. These shortcuts apply only to the zero-WGD
+choice. Other choices still compete across the full genome.
+
+Each minimized, fixed-length piece has one accepting state with no
+outgoing arcs. Joining that state to the next start preserves all choices
+in both pieces. States at different depths accept suffixes of different
+lengths, so concatenation needs no further minimization. A union of tied
+genome-wide WGD choices still goes through determinization and minimization.
 
 The ancestral up-pass still retains tied parents. Its additional pruning
 accounts for the chromosome end and for the cost of open intervals. If

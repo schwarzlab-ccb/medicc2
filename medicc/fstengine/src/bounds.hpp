@@ -230,65 +230,49 @@ static std::vector<int> column_masks(const Message &message) {
     return masks;
 }
 constexpr int X_BIT = 1 << 9; // bit 9: the column can be X
-constexpr int CN_BITS = X_BIT - 1; // bits 0..8: the column can be copy number 0..8
 static double lower_bound_message(const std::vector<int> &left, const std::vector<int> &right,
                                   int branch, const BoundTables &tables) {
-    // left:  column masks of the left message (bit c = copy number c can be there; X_BIT = X)
-    // right: column masks of the right message, same form
-    // Drop child correlations and nonnegative weights only for this lower bound
-    // Native VectorFst and ShortestDistance replace the production handwritten DP.
-    for (size_t i = 0; i < left.size(); ++i) {
-        bool lx = left[i] & X_BIT, rx = right[i] & X_BIT;
-        if (lx != rx || (lx && ((left[i] & CN_BITS) || (right[i] & CN_BITS))))
-            return 0;
-    }
+    // Shortest distance in the column relaxation. A layer has at most
+    // 9 x 9 possible pairs. Keep just two layers instead of materializing
+    // a weighted FST for each chromosome and WGD choice.
+    struct Cell { int state; double cost; };
+    Cell storage[2][81];
+    Cell *previous = storage[0], *current = storage[1];
+    const auto *edge = tables.edge[branch], *end = tables.end[branch];
     double total = 0;
-    // Loop through all chromosomes
-    for (size_t first = 0; first < left.size(); ) {
-        if (left[first] == X_BIT) {
-            ++first;
+    int count = 0;
+    for (size_t i = 0; i <= left.size(); ++i) {
+        if (i == left.size() || ((left[i] | right[i]) & X_BIT)) {
+            // An ambiguous or mismatched separator gives no useful bound.
+            if (i < left.size() && (left[i] != X_BIT || right[i] != X_BIT))
+                return 0;
+            if (count) {
+                double best = infinity;
+                for (int p = 0; p < count; ++p)
+                    best = std::min(best, previous[p].cost + end[previous[p].state]);
+                total += std::ceil(best / 2);
+                count = 0;
+            }
             continue;
         }
-        size_t end = first;
-        while (end < left.size() && left[end] != X_BIT)
-            ++end;
-        Vec graph;
-        graph.SetStart(graph.AddState());
-        std::vector<std::pair<int, int>> previous;
-        for (size_t i = first; i < end; ++i) {
-            std::vector<std::pair<int, int>> current;
-            for (int x = 0; x < 9; ++x)
-                if (left[i] & (1 << x))
-                    for (int y = 0; y < 9; ++y)
-                        if (right[i] & (1 << y)) {
-                            int state = 9 * x + y, id = graph.AddState();
-                            current.emplace_back(state, id);
-                            if (i == first)
-                                graph.AddArc(0, Arc(state + 1, state + 1,
-                                    W(tables.end[branch][state]), id));
-                            else
-                                for (auto [old, source] : previous)
-                                    graph.AddArc(
-                                        source,
-                                        Arc(state + 1, state + 1,
-                                            W(tables.edge[branch][(old / 9 * 9 + x) * 81 +
-                                                                  old % 9 * 9 + y]), id));
-                        }
-            previous = std::move(current);
-
-        }
-        for (auto [state, id] : previous)
-            graph.SetFinal(id, W(tables.end[branch][state]));
-        check(graph);
-        double cost = fst::ShortestDistance(graph).Value();
-        total += std::ceil(cost / 2);
-        first = end;
+        int next = 0;
+        for (int x = 0; x < 9; ++x) if (left[i] & (1 << x))
+            for (int y = 0; y < 9; ++y) if (right[i] & (1 << y)) {
+                int state = 9 * x + y;
+                double best = count ? infinity : end[state];
+                for (int p = 0; p < count; ++p) {
+                    int old = previous[p].state;
+                    int index = (old / 9 * 9 + x) * 81 + old % 9 * 9 + y;
+                    best = std::min(best, previous[p].cost + edge[index]);
+                }
+                current[next++] = {state, best};
+            }
+        if (!next) total = infinity;
+        std::swap(previous, current);
+        count = next;
     }
     return total;
 }
-struct ChromosomeBounds {
-    std::array<double, 9> lower{}, upper{};
-};
 static std::vector<ChromosomeBounds>
 message_bounds(Model &model, const std::vector<std::pair<Message, Message>> &parts, bool directed) {
     // Calculates each chromosome's lower and upper bound for

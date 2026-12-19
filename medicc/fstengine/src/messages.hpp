@@ -19,7 +19,6 @@
 #include <utility>
 #include <vector>
 
-#include <fst/concat.h>
 #include <fst/union.h>
 
 #include "types.hpp"
@@ -77,6 +76,47 @@ static std::vector<std::pair<Message, Message>> split(const Message &l, const Me
     return parts;
 }
 
+// Messages are trimmed, epsilon-free acceptors with unit weights. With
+// no WGD or local edits both arms must spell the parent. If one child
+// has just one path, membership in the other proves the unique optimum.
+static bool singleton_match(const Vec &one, const Vec &other) {
+    int a = one.Start(), b = other.Start();
+    while (one.NumArcs(a) == 1) {
+        const auto arc = fst::ArcIterator<Vec>(one, a).Value();
+        fst::ArcIterator<Vec> it(other, b);
+        while (!it.Done() && it.Value().ilabel != arc.ilabel) it.Next();
+        if (it.Done()) return false;
+        a = arc.nextstate;
+        b = it.Value().nextstate;
+    }
+    return one.Final(a) == W::One() && other.Final(b) == W::One();
+}
+
+// Each minimal fixed-length piece has one final state with no outgoing
+// arcs. Identify it with the next start. This preserves determinism and
+// label order; states in different layers have different suffix lengths.
+static Vec concatenate(const std::vector<Vec> &pieces) {
+    Vec out;
+    int seam = out.AddState();
+    out.SetStart(seam);
+    std::vector<int> ids;
+    for (const Vec &piece : pieces) {
+        ids.resize(piece.NumStates());
+        for (int s = 0; s < piece.NumStates(); ++s)
+            ids[s] = s == piece.Start() ? seam : out.AddState();
+        for (int s = 0; s < piece.NumStates(); ++s) {
+            if (piece.Final(s) == W::One()) seam = ids[s];
+            for (fst::ArcIterator<Vec> it(piece, s); !it.Done(); it.Next()) {
+                auto a = it.Value();
+                a.nextstate = ids[a.nextstate];
+                out.AddArc(ids[s], a);
+            }
+        }
+    }
+    out.SetFinal(seam, W::One());
+    return out;
+}
+
 // Bottom-up: the language of all minimum-cost common ancestors of l and r
 // Tries every WGD count pair (k, j); each WGD costs 1, charged once per genome
 static Message join(Model &m, const Message &l, const Message &r) {
@@ -90,6 +130,7 @@ static Message join(Model &m, const Message &l, const Message &r) {
                      [&](int a, int b) { return parts[a].first.length < parts[b].first.length; });
 
     Vec combined; // union of the languages of every (k, j) that ties the best cost
+    bool multiple = false;
     auto [branches, best] = branch_order(m, bounds, false);
     for (auto [lower, branch]: branches) {
         if (lower > best)
@@ -105,6 +146,17 @@ static Message join(Model &m, const Message &l, const Message &r) {
                 break;
             }
             double room = best - total - remaining;
+            if (m.x2_gain && branch == 0) {
+                const auto &[left, right] = parts[i];
+                if (singleton_match(left.fst, right.fst)) {
+                    chromosomes[i] = left.fst;
+                    continue;
+                }
+                if (singleton_match(right.fst, left.fst)) {
+                    chromosomes[i] = right.fst;
+                    continue;
+                }
+            }
             // Every chromosome costs >= 0, so this one may use at most best - total
             // search() keeps states equal to the cap, so ties survive
             Search result;
@@ -124,19 +176,20 @@ static Message join(Model &m, const Message &l, const Message &r) {
         }
         if (!feasible)
             continue;
-        Vec language = std::move(chromosomes[0]); // chromosomes back in profile order
-        for (size_t i = 1; i < chromosomes.size(); ++i)
-            fst::Concat(&language, chromosomes[i]);
-        if (total < best) {
+        Vec language = concatenate(chromosomes);
+        if (total < best || combined.Start() < 0) {
             best = total;
             combined = std::move(language);
+            multiple = false;
         } else if (total == best) {
             fst::Union(&combined, language);
+            multiple = true;
         }
     }
     if (!std::isfinite(best) || combined.Start() < 0 || best + l.offset + r.offset >= INF)
         throw std::runtime_error("No finite common ancestor or cost exceeds range");
-    return {canonical(std::move(combined)), int(best) + l.offset + r.offset, l.length};
+    if (multiple) combined = canonical(std::move(combined));
+    return {std::move(combined), int(best) + l.offset + r.offset, l.length};
 }
 
 // Top-down: one best child word for the fixed parent word, and its cost
@@ -163,6 +216,10 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
             if (total + bounds[i].lower[branch] + remaining > best) {
                 feasible = false;
                 break;
+            }
+            if (m.x2_gain && branch == 0 && singleton_match(parts[i].first.fst, parts[i].second.fst)) {
+                word.append(parent, word.size(), parts[i].first.length);
+                continue;
             }
             Search result;
             if (m.x2_gain)

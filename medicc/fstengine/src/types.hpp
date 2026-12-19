@@ -8,6 +8,7 @@
 // A Model is never shared by threads.
 #include <fst/fstlib.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -30,6 +31,9 @@ struct Message {
 };
 struct SuffixData; // pair_filter.hpp
 namespace passes { struct Primitives; }
+struct ChromosomeBounds {
+    std::array<double, 9> lower{}, upper{};
+};
 struct Model {
     bool x2_gain = false;
     std::shared_ptr<const passes::Primitives> passes;
@@ -50,5 +54,8 @@ struct Model {
     // Exact chromosome scores. key = score_key(x, y, k, j, directed) (bounds.hpp). Only finished
     // searches are stored; a search stopped by its cap proves nothing. Bounded by cache_score; kept across rows.
     std::unordered_map<std::string, double> chromosome_scores;
+    // Short, compressed pairs recur across matrix rows. Keep all WGD
+    // alternatives together; these bounds are not necessarily exact.
+    std::unordered_map<std::string, ChromosomeBounds> pair_bounds;
     size_t score_key_bytes = 0; // total length of the keys in chromosome_scores
 };

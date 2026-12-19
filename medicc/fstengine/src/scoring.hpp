@@ -112,14 +112,25 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
                      [](const auto &a, const auto &b) { return a.first.size() < b.first.size(); });
     // Per chromosome and WGD choice (branch = 3k + j): a lower bound and the cost of one real history
     // (upper_bound_with_wgd). Both equal: the exact score, cached without a search
+    const bool scalar_pair = m.x2_gain && !directed && !wgd_count;
     std::vector<ChromosomeBounds> bounds(chromosomes.size());
     for (size_t i = 0; i < chromosomes.size(); ++i) {
         bounds[i].upper.fill(infinity);
         auto &[a, b] = chromosomes[i];
+        // Equal lengths make concatenation an unambiguous key. Preserve
+        // arm order since the nine entries are indexed by (k, j).
+        const bool reuse = scalar_pair && a.size() <= 64;
+        if (reuse) {
+            auto known = m.pair_bounds.find(a + b);
+            if (known != m.pair_bounds.end()) {
+                bounds[i] = known->second;
+                continue;
+            }
+        }
         for (int k = 0; k <= (directed ? 0 : m.max_wgds); ++k)
             for (int j = 0; j <= m.max_wgds; ++j) {
                 int branch = 3 * k + j;
-                double known = cached_score(m, a, b, k, j, directed);
+                double known = reuse ? -1 : cached_score(m, a, b, k, j, directed);
                 if (known >= 0) {
                     bounds[i].lower[branch] = bounds[i].upper[branch] = known;
                     continue;
@@ -154,9 +165,13 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
                 }
                 bounds[i].lower[branch] = lower;
                 bounds[i].upper[branch] = upper;
-                if (lower == upper && std::isfinite(lower))
+                if (!reuse && lower == upper && std::isfinite(lower))
                     cache_score(m, score_key(a, b, k, j, directed), lower);
             }
+        if (reuse) {
+            if (m.pair_bounds.size() >= 32768) m.pair_bounds.clear();
+            m.pair_bounds.emplace(a + b, bounds[i]);
+        }
     }
     // Every finite initial upper bound already has a feasible WGD count.
     int best_branch = -1;
@@ -174,6 +189,11 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
             value = upper;
             cache_score(m, score_key(c.first, c.second, k, j, directed), value);
         }
+        if (scalar_pair && c.first.size() <= 64 && std::isfinite(value)) {
+            auto it = m.pair_bounds.find(c.first + c.second);
+            if (it != m.pair_bounds.end())
+                it->second.lower[branch] = it->second.upper[branch] = value;
+        }
         return other + value;
     };
 
@@ -181,7 +201,7 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
     // Reconsider the WGD choices after each refinement. Their lower
     // bounds only rise. As soon as the cheapest bound is exact, it is
     // the answer. This shortcut applies only to scalar pair distances.
-    if (m.x2_gain && !directed && !wgd_count) {
+    if (scalar_pair) {
         size_t next[9] = {};
         for (;;) {
             auto it = std::min_element(branches.begin(), branches.end());

@@ -227,6 +227,7 @@ void fstengine_finish_row(void *m) {
 void fstengine_clear(void *m) {
     auto &model = *static_cast<Model *>(m);
     model.chromosome_scores.clear();
+    model.pair_bounds.clear();
     model.suffix_cache.clear();
     model.score_key_bytes = 0;
 }

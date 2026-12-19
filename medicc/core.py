@@ -212,7 +212,7 @@ def _check_fstengine_options(input_df, model_config, prune_weight, no_wgd, total
                           "progress). Use prune_weight=0.")
     if (total_cn or model_config.total_copy_numbers) and len(input_df.columns) != 1:
         raise MEDICCError("Total copy numbers require exactly one copy-number column.")
-    if not set(np.unique(input_df.values)) <= set('012345678'):
+    if not all(set(col.unique()) <= set('012345678') for _, col in input_df.items()):
         raise MEDICCError("The built-in model requires integer copy numbers from 0 to 8.")
     if no_wgd and not model_config.no_wgd:
         model_config = fstengine.ModelConfig(total_copy_numbers=model_config.total_copy_numbers,
@@ -244,6 +244,27 @@ def create_cn_str_dict(input_data, separator="X"):
         raise MEDICCError("Input to function create_standard_fsa_dict_from_data has to be either "
                           "pd.DataFrame or pd.Series.\nInput provided was {}.".format(type(input_data)))
     
+    # Reuse chromosome cuts across samples on a complete, aligned grid.
+    # Groupby below also supports partial grids and unused categories.
+    index = input_data.index
+    if list(index.names) == ['sample_id', 'chrom', 'start', 'end']:
+        size = io._aligned_sample_size(index)
+        chrom = index.levels[1]
+        if (size and isinstance(chrom, pd.CategoricalIndex)
+                and not isinstance(index.levels[0], pd.CategoricalIndex)
+                and not input_data.isna().to_numpy().any()):
+            codes = chrom.codes[index.codes[1][:size]]
+            cuts = np.flatnonzero(codes[1:] != codes[:-1]) + 1
+            starts = [0, *cuts]
+            if np.array_equal(codes[starts], np.arange(len(chrom.categories))):
+                spans = list(zip(starts, [*cuts, size]))
+                frame = input_data.to_frame() if isinstance(input_data, pd.Series) else input_data
+                columns = [col.astype(str).to_numpy().reshape(-1, size) for _, col in frame.items()]
+                samples = index[::size].get_level_values('sample_id')
+                return {sample: separator.join(''.join(col[i, start:end])
+                                               for col in columns for start, end in spans)
+                        for i, sample in enumerate(samples)}
+
     for taxon, cnp in input_data.groupby('sample_id'):
         cn_str_dict[taxon] = aggregate_copy_number_profile(cnp)
 

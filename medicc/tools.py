@@ -52,8 +52,10 @@ def format_chromosomes(ds):
 
     ds = ds.astype('str')
     pattern = re.compile(r"(chr|chrom)?(_)?(0)?((\d+)|X|Y)", flags=re.IGNORECASE)
-    matches = ds.apply(pattern.match)
-    matchable = ~matches.isnull().any()
+    # Match each distinct spelling once, then expand the normalized codes.
+    codes, labels = pd.factorize(ds)
+    matches = pd.Series(labels).apply(pattern.match)
+    matchable = not matches.isnull().any() and not (codes < 0).any()
     if matchable:
         newchr = matches.apply(lambda x:f"chr{x[4].upper():s}")
         numchr = matches.apply(lambda x:int(x[5]) if x[5] is not None else -1)
@@ -64,7 +66,8 @@ def format_chromosomes(ds):
             chrcats += ['chrX',]
         if 'chrY' in list(newchr):
             chrcats += ['chrY',]
-        newchr = pd.Categorical(newchr, categories=chrcats)
+        normalized = pd.Categorical(newchr, categories=chrcats)
+        newchr = normalized.take(codes)
     else:
         logger.warning("Could not match the chromosome labels. Rename the chromosomes according to chr1, "
                     "chr2, ... to avoid potential errors. "
