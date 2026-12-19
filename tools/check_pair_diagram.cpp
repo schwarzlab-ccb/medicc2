@@ -31,6 +31,23 @@ static int check_cache() {
     return 0;
 }
 
+// Distinguish the four early trials and a case that really needs ASASA.
+// Check the final block explicitly: there is no WGD in these examples.
+static bool check_trials(const passes::Primitives &parts) {
+    using namespace passes;
+    using diagram::Trial;
+    auto fits = [&](std::string x, std::string y, int budget, Trial trial) {
+        auto bound = estimates<DepthTable>(parts, x, y, 0, 0, budget);
+        return diagram::feasible(parts, x, y, 0, 0, budget, bound, trial);
+    };
+    return fits("2", "3", 1, Trial::Units) &&
+           !fits("2", "4", 1, Trial::Units) &&
+           fits("2", "4", 1, Trial::RightASA) && !fits("2", "4", 1, Trial::LeftASA) &&
+           fits("4", "2", 1, Trial::LeftASA) && !fits("4", "2", 1, Trial::RightASA) &&
+           fits("24", "42", 2, Trial::BothASA) && !fits("24", "42", 2, Trial::RightASA) &&
+           !fits("2", "8", 2, Trial::BothASA) && fits("2", "8", 2, Trial::Full);
+}
+
 // Exercise the diagram directly, including budgets at which production
 // dispatch would return early on a witness. Width zero makes the reference
 // enumerate the unrestricted frontier using just the small depth bound.
@@ -38,6 +55,29 @@ static bool check_pairs(const passes::Primitives &parts) {
     using namespace passes;
     std::mt19937 rng(249069);
     int matched[2] = {};
+    auto check = [&](const std::string &x, const std::string &y, int k, int j, int budget) {
+        auto simple = estimates<DepthTable>(parts, x, y, k, j, budget);
+        bool expected = pair_feasible(parts, x, y, k, j, budget, 0, simple);
+        auto detailed = estimates<LossTable>(parts, x, y, k, j, budget);
+        bool actual = diagram::feasible(parts, x, y, k, j, budget, detailed);
+        auto plateau = estimates<PlateauTable>(parts, x, y, k, j, budget);
+        bool shallow = diagram::feasible(parts, x, y, k, j, budget, simple);
+        bool wide = diagram::feasible(parts, x, y, k, j, budget, plateau);
+        using diagram::Trial;
+        bool witness = diagram::feasible(parts, x, y, k, j, budget, simple, Trial::Units) ||
+                       diagram::feasible(parts, x, y, k, j, budget, plateau, Trial::Units);
+        for (auto trial : {Trial::Units, Trial::LeftASA, Trial::RightASA, Trial::BothASA,
+                           Trial::LastA, Trial::LastASA})
+            witness |= diagram::feasible(parts, x, y, k, j, budget, detailed, trial);
+        if (actual != expected || shallow != expected || wide != expected || (witness && !expected)) {
+            std::cerr << "Mismatch for " << x << " / " << y << ", WGDs " << k << ", " << j
+                      << ", budget " << budget << ", expected " << expected << ", loss " << actual
+                      << ", depth " << shallow << ", plateau " << wide << ", witness " << witness << '\n';
+            return false;
+        }
+        ++matched[expected];
+        return true;
+    };
     for (int t = 0; t < 1000; ++t) {
         int n = 1 + rng() % 8, k = rng() % 3, j = rng() % 3;
         std::string x, y;
@@ -56,19 +96,10 @@ static bool check_pairs(const passes::Primitives &parts) {
             y += '0' + b;
         }
         if (x.empty()) continue;
-        int budget = rng() % 5;
-        auto simple = estimates<DepthTable>(parts, x, y, k, j, budget);
-        bool expected = pair_feasible(parts, x, y, k, j, budget, 0, simple);
-        auto detailed = estimates<LossTable>(parts, x, y, k, j, budget);
-        bool actual = diagram::feasible(parts, x, y, k, j, budget, detailed);
-        bool witness = diagram::feasible(parts, x, y, k, j, budget, detailed, diagram::Trial::LastA) ||
-                       diagram::feasible(parts, x, y, k, j, budget, detailed, diagram::Trial::LastASA);
-        if (actual != expected || (witness && !expected)) {
-            std::cerr << "Mismatch for " << x << " / " << y << ", WGDs " << k << ", " << j
-                      << ", budget " << budget << ", expected " << expected << '\n';
-            return false;
-        }
-        ++matched[expected];
+        if (!check(x, y, k, j, rng() % 5)) return false;
+        // Retain every original case. Sample higher budgets separately,
+        // as the unrestricted reference can be expensive at six events.
+        if (t % 8 == 0 && !check(x, y, k, j, 5 + (t / 8) % 2)) return false;
     }
     std::cout << matched[1] << " feasible and " << matched[0] << " infeasible checks passed.\n";
     return matched[0] && matched[1];
@@ -83,6 +114,10 @@ int main() {
     for (bool cap : {true, false}) {
         auto m = load_model("medicc/objects/ancestral_parts.txt", cap, true);
         std::cout << (cap ? "Capped " : "Uncapped ") << std::flush;
+        if (!check_trials(*m.passes)) {
+            std::cerr << "Restricted pass check failed.\n";
+            return 1;
+        }
         if (!check_pairs(*m.passes)) return 1;
     }
 }

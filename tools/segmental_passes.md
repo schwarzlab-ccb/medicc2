@@ -91,6 +91,12 @@ minimizes over the remaining labels. This changes the evaluation order
 of the same minimum. A table built for a small budget is replaced before
 the search exceeds that budget.
 
+When building any of the three depth tables, the engine precomputes where
+each label can move at each primitive. The two bins move independently
+until the transition charges the absolute difference in their counts.
+The first loss after a WGD has a separate row because the WGD changes
+its input and resets the final-block loss count.
+
 For these hard scalar pairs up to 30 local events, `pass_diagram.hpp`
 stores the cost for every surviving vector of open counts in a weighted
 decision diagram. A path reads the left arm backwards from its observation
@@ -118,11 +124,31 @@ Two reductions keep this search exact.
   order. Such a history never needs a discarded move. The suffix test
   minimizes over a superset of possible parents and saturation flags.
 
-A preliminary diagram tries just the last A before each WGD at budgets
-of nine or more. At fourteen or more a second trial can also use A S A
-before each WGD. Both keep the final block complete, restrict changes
-near the cheapest prefix and stop if they grow too large. Any path found
-certifies feasibility. If the trials fail, the full search still runs.
+The scalar solver can try shorter histories at the current budget.
+Fixing a prefix of each ASASA block to zero open intervals leaves its
+last A or ASA. The S in ASA is still optional, so the trial can share the
+same two-state primitive as the full search. The trials overlap. They
+do not enumerate the Cartesian product of pass counts across blocks.
+
+- With the loss table, the first diagram trial uses just A in every
+  block on both arms. At nine or more local events, the solver tries
+  ASA on one arm and A on the other,
+  in both assignments, then ASA on both. These trials also restrict
+  the block after the last WGD. The asymmetric trials scan the chromosome
+  in reverse to complement the forward trials. They still charge each
+  interval once. These short trials restrict the boundary cost to
+  within five of the cheapest prefix at intermediate bins and stop
+  if a layer grows beyond 12,000 diagram nodes.
+- The existing trials with a full final block use A before each WGD at
+  budgets of nine or more and can also try ASA there at fourteen or more.
+- At five or six local events, with at least two WGDs across the two
+  arms and at most 128 compressed bins, a small forward search can be
+  followed directly by the A-only trial and the full diagram. Both use
+  the existing depth bound. This avoids enumerating a large frontier or
+  constructing the loss table for a small budget.
+
+Any path found certifies feasibility. If the trials fail, the full
+search still runs before the solver can reject the budget.
 The size and budget thresholds above select the algorithm. They impose
 no event limit on the answer.
 

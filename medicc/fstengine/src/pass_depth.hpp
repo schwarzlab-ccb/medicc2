@@ -52,6 +52,20 @@ template <int Buckets, bool Saturation, int LossLevels = 1> struct DepthProjecti
                         auto item = std::make_pair(t.value, t.depth);
                         if (std::find(s.begin(), s.end(), item) == s.end()) s.push_back(item);
                     }
+        // A projected label moves independently on each side of the
+        // bin boundary. Only the cost |l - r| couples the two moves.
+        // Precompute each transition once, including the first L after
+        // a WGD (index stages), which differs from the initial L.
+        using Moves = std::vector<std::pair<int, int>>;
+        auto moves = std::make_unique<Moves[]>(N * (stages + 1));
+        for (int h = 0; h <= stages; ++h)
+            for (int u = 0; u < N; ++u) {
+                int x = h == stages ? p.doubled[u / D] : u / D;
+                if (x < 0) continue;
+                auto &row = moves[h * N + u];
+                for (auto [r, l] : steps[h % stages % 3][x])
+                    row.emplace_back(r * D + advance(h, u % D, l, x, r), l);
+            }
         std::memset(single, 255, sizeof single);
         for (int a = 0; a < 9; ++a)
             for (int b = a; b < 9; ++b) {
@@ -61,21 +75,15 @@ template <int Buckets, bool Saturation, int LossLevels = 1> struct DepthProjecti
                 for (int h = 0; h < 3 * stages; ++h) {
                     auto &cur = buf[h & 1], &next = buf[1 - (h & 1)];
                     std::memset(next, 255, sizeof next);
-                    int op = h % stages % 3;
+                    int phase = h && h % stages == 0 ? stages : h % stages;
+                    const auto *move = moves.get() + phase * N;
                     for (int u = 0; u < N; ++u)
                         for (int v = 0; v < N; ++v) {
                             int cost = cur[u][v];
                             if (cost == 255) continue;
-                            int x = u / D, y = v / D;
-                            if (h && h % stages == 0) {
-                                x = p.doubled[x];
-                                y = p.doubled[y];
-                            }
-                            if (x < 0 || y < 0) continue;
-                            for (auto [r, l] : steps[op][x])
-                                for (auto [s, t] : steps[op][y]) {
-                                    auto &dst = next[r * D + advance(h, u % D, l, x, r)]
-                                                    [s * D + advance(h, v % D, t, y, s)];
+                            for (auto [r, l] : move[u])
+                                for (auto [s, t] : move[v]) {
+                                    auto &dst = next[r][s];
                                     dst = std::min<int>(dst, cost + std::abs(l - t));
                                 }
                         }

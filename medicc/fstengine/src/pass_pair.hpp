@@ -458,6 +458,20 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
     for (int budget = std::max(first_budget, (low + 1) / 2); budget <= cap; ++budget) {
         if (budget >= 4) {
             if (pair_feasible(parts, x, y, k, j, budget, 16, suffix)) return budget;
+            // Several WGDs make even a five-event frontier expensive.
+            // Reuse the current depth bound here, without constructing
+            // the large loss table just for a small budget.
+            if constexpr (!std::is_same_v<Table, LossTable>) {
+                if (k + j >= 2 && budget >= 5 && budget < 7 && x.size() <= 128) {
+                    if (diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::Units) ||
+                        diagram::feasible(parts, x, y, k, j, budget, suffix))
+                        return budget;
+                    continue;
+                }
+            } else if (budget <= 30 &&
+                       diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::Units)) {
+                return budget;
+            }
             if (rev.empty()) rev = estimates<Table>(parts, px, py, k, j, cap);
             if (pair_feasible(parts, px, py, k, j, budget, 40, rev)) return budget;
             if (pair_feasible(parts, x, y, k, j, budget, 96, suffix)) return budget;
@@ -467,6 +481,14 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
             if constexpr (!std::is_same_v<Table, LossTable>) {
                 if (budget >= 7 && (k || j || budget >= 10) && x.size() <= 128)
                     return loss_search(parts, x, y, k, j, cap, budget);
+            } else if (budget >= 9 && budget <= 30) {
+                // A local doubling may be needed on only one arm. Try
+                // both assignments in reverse, then ASA on both arms.
+                // All trials include the final block in the restriction.
+                for (auto mode : {diagram::Trial::RightASA, diagram::Trial::LeftASA})
+                    if (diagram::feasible(parts, px, py, k, j, budget, rev, mode)) return budget;
+                if (diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::BothASA))
+                    return budget;
             }
             if (pair_feasible(parts, px, py, k, j, budget, 160, rev)) return budget;
             if (budget >= 6) {

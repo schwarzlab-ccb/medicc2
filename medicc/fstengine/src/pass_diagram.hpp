@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pass_depth.hpp"
+#include <type_traits>
 
 // For expensive scalar pairs, store the restricted distance function
 // on the active interval counts as an edge-weighted decision diagram.
@@ -104,9 +105,25 @@ inline const Maps &maps(const Primitives &p) {
     return capped;
 }
 
-// A trial restricts each pre-WGD block to the indicated suffix. The
-// final block is always complete. Only Full can certify infeasibility.
-enum class Trial { Full, LastA, LastASA };
+// Restricted trials can prove feasibility only. Each arm can use
+// a different suffix of ASASA. The full diagram alone can reject.
+enum class Trial { Full, Units, LeftASA, RightASA, BothASA, LastA, LastASA };
+
+// Keep the last 2, 5 or 8 primitives of each block (A, ASA, ASASA).
+// A skipped prefix has zero open counts, so it emits the identity.
+// Including the final G preserves the WGD following each nonfinal B.
+inline int suffix_stages(Trial trial, bool left, bool final) {
+    switch (trial) {
+    case Trial::Units: return 2;
+    case Trial::LeftASA: return left ? 5 : 2;
+    case Trial::RightASA: return left ? 2 : 5;
+    case Trial::BothASA: return 5;
+    case Trial::LastA: return final ? stages : 2;
+    case Trial::LastASA: return final ? stages : 5;
+    case Trial::Full: return stages;
+    }
+    return stages;
+}
 
 class Layer {
     std::vector<Node> nodes;
@@ -172,10 +189,7 @@ class Layer {
         int op = h % stages % 3;
         n = bits[op] + 1;
         if (positive && (h == 1 || (!h && !other))) n = 1;
-        if (trial != Trial::Full && h / stages < k) {
-            int keep = trial == Trial::LastA ? 2 : 5;
-            if (h % stages < stages - keep) n = 1;
-        }
+        if (h % stages < stages - suffix_stages(trial, left, h / stages == k)) n = 1;
         exclude_next = (positive && op == (left ? 1 : 0)) || (left && !h);
         loss = op == 0 && h / stages == k;
         step = ops.next[op][h % stages == stages - 1 && h / stages < k][left];
@@ -231,19 +245,25 @@ class Layer {
     // budget. The set at the pivot may include parents that will not
     // reach the right observation. Minimizing over that superset and
     // both saturation flags is conservative.
-    Link filter(int id, int mask, int target, const Estimate<LossTable> &t, int room,
+    template <class Table>
+    Link filter(int id, int mask, int target, const Estimate<Table> &t, int room,
                 int a = 0, int b = 0, int la = 0, int lb = 0, int parents = 0) {
         if (room < a + b) return {};
         if (!n) {
             if (!(mask & target)) return {};
-            constexpr int D = LossTable::levels;
-            int x = std::min(D - 1, a) + 2 * D * la;
-            int y = std::min(D - 1, b) + 2 * D * lb;
-            for (int z = 0; z <= 8; ++z)
-                if (parents & (1 << z))
+            constexpr int D = Table::levels;
+            int x = std::min(D - 1, a), y = std::min(D - 1, b);
+            for (int z = 0; z <= 8; ++z) {
+                if (!(parents & (1 << z))) continue;
+                if constexpr (std::is_same_v<Table, LossTable>) {
                     for (int da : {0, D})
                         for (int db : {0, D})
-                            if (t.marked[z][x + da][y + db] <= room) return {0, 0};
+                            if (t.marked[z][x + 2 * D * la + da][y + 2 * D * lb + db] <= room)
+                                return {0, 0};
+                } else if (t.tail[z][x][y] <= room) {
+                    return {0, 0};
+                }
+            }
             return {};
         }
         if (pivot) parents = mask;
@@ -258,7 +278,7 @@ class Layer {
         for (int d = 0; d < n; ++d) {
             auto p = nodes[id][d];
             if (p.cost <= room) {
-                int l = loss ? d : 0;
+                int l = loss && std::is_same_v<Table, LossTable> ? d : 0;
                 v[d] = (this + 1)->filter(p.id, step[d][mask], target, t, room - p.cost,
                                          a + (left ? d : 0), b + (left ? 0 : d),
                                          std::min(4, la + (left ? l : 0)),
@@ -273,10 +293,15 @@ class Layer {
 
 // The caller uses this representation only up to 30 events. Thus an
 // affordable state has depth <=30 and residual boundary cost <=60.
+template <class Table>
 inline bool feasible(const Primitives &parts, const std::string &x, const std::string &y,
-                     int k, int j, int budget, const std::vector<Estimate<LossTable>> &suffix,
+                     int k, int j, int budget, const std::vector<Estimate<Table>> &suffix,
                      Trial trial = Trial::Full) {
     const auto &ops = maps(parts);
+    // Keep the new short trials small. Like the older pre-WGD trials,
+    // a work stop here only means that we must try a broader search.
+    const bool pre_wgd = trial == Trial::LastA || trial == Trial::LastASA;
+    const size_t trial_limit = pre_wgd ? (trial == Trial::LastA ? 120000 : 240000) : 12000;
     std::vector<Layer> a(stages * (k + j + 2) + 1), b(a.size());
     bool px = x.find('0') == std::string::npos, py = y.find('0') == std::string::npos;
     for (auto *v : {a.data(), b.data()}) {
@@ -290,7 +315,7 @@ inline bool feasible(const Primitives &parts, const std::string &x, const std::s
         int u = 1 << (x[i] - '0'), v = 1 << (y[i] - '0');
         bool last = i + 1 == x.size();
         int room = 2 * budget - root.cost - (last ? 0 : suffix[i].best);
-        if (trial != Trial::Full && !last) room = std::min(room, 3);
+        if (trial != Trial::Full && !last) room = std::min(room, pre_wgd ? 3 : 5);
         if (room < 0) return false;
         auto w = b[0].advance(root.id, u, v, a.data(), room, last);
         if (w.cost == absent) return false;
@@ -304,7 +329,7 @@ inline bool feasible(const Primitives &parts, const std::string &x, const std::s
         if (trial != Trial::Full) {
             size_t nodes = 0;
             for (const auto &level : b) nodes += level.size();
-            if (nodes > (trial == Trial::LastA ? 120000u : 240000u)) return false;
+            if (nodes > trial_limit) return false;
         }
         a.swap(b);
     }
