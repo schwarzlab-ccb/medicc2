@@ -139,13 +139,22 @@ static Search search(const Fst &graph, double cap, bool retain,
 }
 
 // Clean up an acceptor: remove epsilons, determinize, minimize, sort arcs
-static Vec canonical(Vec f) {
+static Vec canonical(Vec f, int epsilon_free_length = -1) {
     Vec out;
-    fst::RmEpsilon(&f);
-    fst::Determinize(f, &out);
-    check(out);
-    fst::Minimize(&out);
-    check(out);
+    // Segmental traceback emits one actual label per layer. Its small
+    // languages are often already deterministic. With one state per
+    // layer a trimmed deterministic acceptor is also minimal.
+    if (epsilon_free_length >= 0 && (f.Properties(fst::kIDeterministic, true) & fst::kIDeterministic)) {
+        out = std::move(f);
+    } else {
+        if (epsilon_free_length < 0) fst::RmEpsilon(&f);
+        fst::Determinize(f, &out);
+        check(out);
+    }
+    if (epsilon_free_length < 0 || out.NumStates() != epsilon_free_length + 1) {
+        fst::Minimize(&out);
+        check(out);
+    }
     fst::ArcSort(&out, fst::ILabelCompare<Arc>());
     return out;
 }

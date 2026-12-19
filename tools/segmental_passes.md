@@ -246,11 +246,33 @@ adjacent layers of at most 81 copy-number pairs. At each chromosome end
 the solver adds the final boundary and rounds half the distance up before
 resetting the layer. The full search still follows both child acceptors.
 
+For the upper bound, any complete path through each trimmed child
+acceptor gives a feasible pair of profiles. All paths share the same
+subtree cost. The bound uses a constant or pointwise ancestor, so
+repeating identical aligned columns simply extends the same events.
+Only these example profiles are shortened. The exact search keeps the
+original columns, including potential breakpoints inside a constant run.
+
 With zero WGDs, a zero-cost path copies its input. If one child has just
 one possible word for a piece and the other accepts it, that word is the
-unique zero-cost parent. The down-pass can likewise return a fixed parent
-word accepted by the child. These shortcuts apply only to the zero-WGD
-choice. Other choices still compete across the full genome.
+unique zero-cost parent. Segmental traceback emits one label per layer,
+so deterministic results can skip determinization. A deterministic,
+trimmed result with one state per layer is already minimal.
+
+In the down-pass the parent is fixed. For each genome-wide WGD count,
+there is just one possible child word in the absence of local edits.
+Follow this doubled parent through the actual child acceptor, respecting
+the cap setting. A match needs no further search for this piece. Cut
+only at a chromosome boundary with a single child state so that tied
+choices on linked chromosomes stay together. Build separate acceptors
+on demand for pieces requiring local edits. All WGD counts still
+compete across the full genome.
+
+A fixed parent with zero copies cannot reach a positive copy number.
+If the example gives no finite upper bound, follow all child paths
+consistent with the parent's zeros. The minimum sum of single-bin unit
+edits gives a feasible upper bound without WGDs. If no path survives,
+the child is unreachable even with doublings.
 
 Each minimized, fixed-length piece has one accepting state with no
 outgoing arcs. Joining that state to the next start preserves all choices

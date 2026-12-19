@@ -14,6 +14,7 @@
 #include <cmath>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -76,6 +77,100 @@ static std::vector<std::pair<Message, Message>> split(const Message &l, const Me
     return parts;
 }
 
+// A fixed parent has a single state at every cut. Use the existing
+// child acceptor for bounds and zero-edit membership tests, and copy
+// a pair of slices only if a branch actually needs the exact search.
+struct ParentPieces {
+    const std::string &parent;
+    const Message &child;
+    Layers ls;
+    std::vector<int> cuts{0};
+    std::vector<ChromosomeBounds> bounds;
+    std::vector<std::optional<std::pair<Message, Message>>> pieces;
+
+    ParentPieces(const Model &m, const std::string &word, const Message &c)
+        : parent(word), child(c), ls(layers(c)) {
+        if (parent.size() != size_t(child.length))
+            throw std::runtime_error("Length mismatch");
+        auto example = example_word(child.fst);
+        for (int i = 1; i < child.length; ++i)
+            if (parent[i - 1] == 'X' && ls.after_x[i] && ls.states[i].size() == 1)
+                cuts.push_back(i);
+        cuts.push_back(child.length);
+        pieces.resize(cuts.size() - 1);
+        bounds.resize(pieces.size());
+        std::vector<int> lm, rm;
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            int begin = cuts[i], n = cuts[i + 1] - begin;
+            lm.resize(n);
+            rm.assign(n, 0);
+            for (int d = 0; d < n; ++d) {
+                lm[d] = 1 << (label(parent[begin + d]) - 1);
+                for (int s : ls.states[begin + d])
+                    for (fst::ArcIterator<Vec> it(child.fst, s); !it.Done(); it.Next())
+                        rm[d] |= 1 << (it.Value().ilabel - 1);
+            }
+            bounds[i] = piece_bounds(m, lm, rm, parent.substr(begin, n), example.substr(begin, n), true);
+        }
+    }
+
+    // If the example cannot be reached, check the entire language.
+    // Zero copies cannot become positive, even with WGDs. Every other
+    // aligned transition is feasible with single-bin losses or gains.
+    // Their sum bounds the true cost, which can share edits across bins.
+    double single_bin_bound() const {
+        const auto &f = child.fst;
+        std::vector<double> cost(f.NumStates(), infinity);
+        cost[f.Start()] = 0;
+        for (int d = 0; d < child.length; ++d) {
+            int x = label(parent[d]);
+            for (int s : ls.states[d]) {
+                if (!std::isfinite(cost[s])) continue;
+                for (fst::ArcIterator<Vec> it(f, s); !it.Done(); it.Next()) {
+                    const auto &arc = it.Value();
+                    int y = arc.ilabel;
+                    if ((x == 10) != (y == 10)) throw std::runtime_error("Mixed separator column");
+                    if (x == 1 && y != 1) continue; // label 1 is CN zero
+                    auto &next = cost[arc.nextstate];
+                    next = std::min(next, cost[s] + std::abs(x - y));
+                }
+            }
+        }
+        double best = infinity;
+        for (int s : ls.states.back())
+            if (f.Final(s) == W::One()) best = std::min(best, cost[s]);
+        return best;
+    }
+
+    // Without local edits, the only possible output is the parent
+    // doubled j times. Follow a full path so correlated choices stay linked.
+    bool copy_if_accepted(size_t i, int j, bool capped, std::string &word) const {
+        int begin = cuts[i], n = cuts[i + 1] - begin;
+        auto candidate = doubled(parent.substr(begin, n), j, capped);
+        if (candidate.size() != size_t(n)) return false;
+        int s = ls.states[begin].front();
+        for (char c : candidate) {
+            int x = label(c);
+            fst::ArcIterator<Vec> it(child.fst, s);
+            while (!it.Done() && it.Value().ilabel != x) it.Next();
+            if (it.Done()) return false;
+            s = it.Value().nextstate;
+        }
+        word += candidate;
+        return true;
+    }
+
+    const std::pair<Message, Message> &get(size_t i) {
+        auto &piece = pieces[i];
+        if (!piece) {
+            int begin = cuts[i], end = cuts[i + 1];
+            piece.emplace(Message{linear(parent.substr(begin, end - begin)), 0, end - begin},
+                          slice(child, ls, begin, end));
+        }
+        return *piece;
+    }
+};
+
 // Messages are trimmed, epsilon-free acceptors with unit weights. With
 // no WGD or local edits both arms must spell the parent. If one child
 // has just one path, membership in the other proves the unique optimum.
@@ -121,7 +216,11 @@ static Vec concatenate(const std::vector<Vec> &pieces) {
 // Tries every WGD count pair (k, j); each WGD costs 1, charged once per genome
 static Message join(Model &m, const Message &l, const Message &r) {
     auto parts = split(l, r);
-    auto bounds = message_bounds(m, parts, false);
+    std::vector<ChromosomeBounds> bounds;
+    bounds.reserve(parts.size());
+    for (const auto &[left, right] : parts)
+        bounds.push_back(piece_bounds(m, column_masks(left), column_masks(right),
+                                      example_word(left.fst), example_word(right.fst), false));
     // Shortest chromosomes first: a short chromosome is searched faster. If the short ones
     // already use up the budget, that (k, j) is dropped without searching the long ones.
     std::vector<int> order(parts.size());
@@ -172,7 +271,7 @@ static Message join(Model &m, const Message &l, const Message &r) {
                 break;
             }
             total += result.cost;
-            chromosomes[i] = canonical(std::move(result.tight));
+            chromosomes[i] = canonical(std::move(result.tight), m.x2_gain ? parts[i].first.length : -1);
         }
         if (!feasible)
             continue;
@@ -197,12 +296,15 @@ static Message join(Model &m, const Message &l, const Message &r) {
 // One answer is enough here, so only a strictly better branch replaces it; on a tie the
 // smaller j (fewer WGDs) stays.
 static std::pair<std::string, double> resolve(Model &m, const std::string &parent, const Message &child) {
-    Message p{linear(parent), 0, int(parent.size())};
-    auto parts = split(p, child);
-    auto bounds = message_bounds(m, parts, true);
+    ParentPieces parts(m, parent, child);
+    const auto &bounds = parts.bounds;
     std::string bestword;
     bool found = false;
     auto [branches, best] = branch_order(m, bounds, true);
+    if (m.x2_gain && !std::isfinite(best)) {
+        best = parts.single_bin_bound();
+        if (!std::isfinite(best)) return {"", infinity};
+    }
 
     for (auto [lower, branch] : branches) {
         if (lower > best || (found && lower == best))
@@ -210,23 +312,24 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
 
         double total = branch, remaining = lower - total;
         std::string word;
+        word.reserve(parent.size());
         bool feasible = true;
-        for (size_t i = 0; i < parts.size(); ++i) {
+        for (size_t i = 0; i < bounds.size(); ++i) {
             remaining -= bounds[i].lower[branch];
             if (total + bounds[i].lower[branch] + remaining > best) {
                 feasible = false;
                 break;
             }
-            if (m.x2_gain && branch == 0 && singleton_match(parts[i].first.fst, parts[i].second.fst)) {
-                word.append(parent, word.size(), parts[i].first.length);
+            if (m.x2_gain && bounds[i].lower[branch] == 0 &&
+                parts.copy_if_accepted(i, branch, m.capped_wgd, word))
                 continue;
-            }
+            const auto &[left, right] = parts.get(i);
             Search result;
             if (m.x2_gain)
-                result = passes::messages(m, parts[i].first, parts[i].second, 0, branch, true,
+                result = passes::messages(m, left, right, 0, branch, true,
                                           best - total - remaining, false);
             else {
-                auto graph = make_graph(m, parts[i].first, parts[i].second, 0, branch, true);
+                auto graph = make_graph(m, left, right, 0, branch, true);
                 result = search(*graph, best - total - remaining, true);
             }
             if (!std::isfinite(result.cost)) {
@@ -234,7 +337,8 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
                 break;
             }
             total += result.cost;
-            word += choose(result.tight, true).first;
+            // With ties disabled the segmental traceback has exactly one path.
+            word += m.x2_gain ? example_word(result.tight) : choose(result.tight, true).first;
         }
         if (feasible && (!found || total < best)) {
             best = total;

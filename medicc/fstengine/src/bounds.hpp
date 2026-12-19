@@ -221,8 +221,20 @@ static double lower_bound_directed(const std::string &x, const std::string &y, i
 static std::vector<int> column_masks(const Message &message) {
     // Copy number bit mask for each layer
     // for example if layer 1 accepts 1,2 the map would be 0b0000000110
-    auto ls = layers(message);
     std::vector<int> masks(message.length, 0);
+    // A trimmed fixed-length acceptor needs at least one state per layer.
+    // With exactly that many states all arcs of a layer share a destination.
+    if (message.fst.NumStates() == message.length + 1) {
+        int state = message.fst.Start();
+        for (auto &mask : masks) {
+            for (fst::ArcIterator<Vec> it(message.fst, state); !it.Done(); it.Next()) {
+                mask |= 1 << (it.Value().ilabel - 1);
+                state = it.Value().nextstate;
+            }
+        }
+        return masks;
+    }
+    auto ls = layers(message);
     for (int d = 0; d < message.length; ++d)
         for (int s : ls.states[d])
             for (fst::ArcIterator<Vec> it(message.fst, s); !it.Done(); it.Next())
@@ -256,8 +268,11 @@ static double lower_bound_message(const std::vector<int> &left, const std::vecto
             continue;
         }
         int next = 0;
-        for (int x = 0; x < 9; ++x) if (left[i] & (1 << x))
-            for (int y = 0; y < 9; ++y) if (right[i] & (1 << y)) {
+        // Most columns have just one label per child.
+        for (unsigned a = left[i]; a; a &= a - 1) {
+            int x = __builtin_ctz(a);
+            for (unsigned b = right[i]; b; b &= b - 1) {
+                int y = __builtin_ctz(b);
                 int state = 9 * x + y;
                 double best = count ? infinity : end[state];
                 for (int p = 0; p < count; ++p) {
@@ -267,40 +282,61 @@ static double lower_bound_message(const std::vector<int> &left, const std::vecto
                 }
                 current[next++] = {state, best};
             }
+        }
         if (!next) total = infinity;
         std::swap(previous, current);
         count = next;
     }
     return total;
 }
-static std::vector<ChromosomeBounds>
-message_bounds(Model &model, const std::vector<std::pair<Message, Message>> &parts, bool directed) {
-    // Calculates each chromosome's lower and upper bound for
-    // all 9 WGD choices (0, 1, 2 on left x 0,1,2 WGDs on right)
-    //   parts = { (left chr1, right chr1),
-    //             (left chr2, right chr2),
-    //             (left chr3, right chr3) }
-    // NOTE: WGD cost is not included here yet
-    std::vector<ChromosomeBounds> out(parts.size());
-    for (size_t i = 0; i < parts.size(); ++i) {
-        auto &bounds = out[i];
-        bounds.upper.fill(infinity);
-        auto l = choose(parts[i].first.fst),
-             r = choose(parts[i].second.fst);
-        auto lm = column_masks(parts[i].first),
-             rm = column_masks(parts[i].second);
-        for (int k = 0; k <= (directed ? 0 : model.max_wgds); ++k)
-            for (int j = 0; j <= model.max_wgds; ++j) {
-                int branch = 3 * k + j;
-                // directed: k = 0, so branch = j is also the row of the directed tables
-                bounds.lower[branch] =
-                    lower_bound_message(lm, rm, branch, bound_tables(model, directed)) + l.second + r.second;
-                bounds.upper[branch] =
-                    upper_bound_with_wgd(l.first, r.first, k, j, directed, model.capped_wgd) + l.second + r.second;
-            }
+
+// Messages are trimmed acceptors of equally good words. Any complete
+// path provides a feasible upper bound. Only the exact search selects
+// the parent and preserves ties.
+static std::string example_word(const Vec &f) {
+    std::string word;
+    int state = f.Start();
+    while (f.NumArcs(state)) {
+        auto arc = fst::ArcIterator<Vec>(f, state).Value();
+        word += symbol(arc.ilabel);
+        state = arc.nextstate;
     }
-    return out;
+    return word;
 }
+
+// The feasible history in upper_bound_with_wgd uses a constant or
+// pointwise parent. Repeating an aligned column just extends the same
+// intervals. Keep all columns of the messages and of the exact search.
+static void shorten_example(std::string &x, std::string &y) {
+    size_t n = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        if (n && x[i] == x[n - 1] && y[i] == y[n - 1] && x[i] != 'X' && y[i] != 'X')
+            continue;
+        x[n] = x[i];
+        y[n++] = y[i];
+    }
+    x.resize(n);
+    y.resize(n);
+}
+
+// Bounds for one independent piece. The WGD cost is charged once
+// for the entire genome by branch_order, never per piece.
+static ChromosomeBounds piece_bounds(const Model &model, const std::vector<int> &lm,
+                                     const std::vector<int> &rm, std::string x, std::string y,
+                                     bool directed) {
+    ChromosomeBounds bounds;
+    bounds.upper.fill(infinity);
+    shorten_example(x, y);
+    const auto tables = bound_tables(model, directed);
+    for (int k = 0; k <= (directed ? 0 : model.max_wgds); ++k)
+        for (int j = 0; j <= model.max_wgds; ++j) {
+            int branch = 3 * k + j;
+            bounds.lower[branch] = lower_bound_message(lm, rm, branch, tables);
+            bounds.upper[branch] = upper_bound_with_wgd(x, y, k, j, directed, model.capped_wgd);
+        }
+    return bounds;
+}
+
 static std::pair<std::vector<std::pair<double, int>>, double>
 branch_order(Model &model, const std::vector<ChromosomeBounds> &chromosomes, bool directed, int *best_branch = nullptr) {
     // Set a starting best from the upper bounds.

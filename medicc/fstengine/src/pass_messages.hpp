@@ -64,18 +64,19 @@ inline std::vector<Boundary> remaining(const std::vector<int> &lm, const std::ve
         }
         int end = INF, depth = INF;
         here.clear();
-        for (int a = 0; a <= 8; ++a)
-            if (lm[i] & (1 << a))
-                for (int b = 0; b <= 8; ++b)
-                    if (rm[i] & (1 << b)) {
-                        here.push_back(a * 9 + b);
-                        if (next.empty()) end = std::min(end, int(tables.end[row][a * 9 + b]));
-                        for (int q : next) {
-                            int d = tables.edge[row][(a * 9 + q / 9) * 81 + b * 9 + q % 9];
-                            end = std::min(end, d);
-                            if (!directed && !d) depth = std::min(depth, plateau(a * 9 + b, q, row));
-                        }
-                    }
+        for (unsigned left = lm[i]; left; left &= left - 1) {
+            int a = __builtin_ctz(left);
+            for (unsigned right = rm[i]; right; right &= right - 1) {
+                int b = __builtin_ctz(right);
+                here.push_back(a * 9 + b);
+                if (next.empty()) end = std::min(end, int(tables.end[row][a * 9 + b]));
+                for (int q : next) {
+                    int d = tables.edge[row][(a * 9 + q / 9) * 81 + b * 9 + q % 9];
+                    end = std::min(end, d);
+                    if (!directed && !d) depth = std::min(depth, plateau(a * 9 + b, q, row));
+                }
+            }
+        }
         // The last bin already pays for closing the chromosome in Bin.
         // Transfer its lower bound to the preceding cut.
         if (next.empty()) {
@@ -197,7 +198,7 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
     bool tried = false, tried_wide = false, tried_losses = false;
     for (int budget = int(low); budget <= cap; ++budget) {
         // Small budgets are cheaper with the constant-time table bounds.
-        if (!runl && ((budget >= 3 && l.length >= 4) || (budget >= 2 && l.length >= 12))) {
+        if (!runl && ((budget >= 3 && l.length >= 4) || (budget >= 1 && l.length >= 12))) {
             runl = std::make_unique<RunLayers>(l);
             runr = std::make_unique<RunLayers>(r);
         }

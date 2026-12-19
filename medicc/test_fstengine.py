@@ -785,6 +785,56 @@ def test_passes_repeated_columns_preserve_parent_breakpoints(capped):
         right.close()
 
 
+@pytest.mark.parametrize('capped', [True, False])
+@pytest.mark.parametrize('parent, left, right, wgds', [
+    ('X1XX1X1X1X5X', 'X2XX2X2X2X8X', 'X2XX2X2X2X7X', 1),
+    ('X1XX1X1X1X1X', 'X4XX4X4X4X4X', 'X4XX4X4X4X3X', 2),
+])
+def test_passes_resolve_doubled_parent(capped, parent, left, right, wgds):
+    # The last chromosome admits two tied words. The other chromosomes
+    # force a genome-wide WGD count. Without capping, 5 must first lose
+    # one copy before doubling to 8, even though the other pieces match.
+    with Model(ModelConfig(x2_gain=True, capped_wgd=capped)) as model:
+        l, r = model.string(left), model.string(right)
+        child = model.join(l, r)
+        assert child.offset == 1
+        score = wgds + int(not capped and '5' in parent)
+        assert model.branch_score(parent, left) == (score, wgds)
+        assert model.resolve(parent, child) == (left, score + child.offset)
+        for msg in (child, l, r):
+            msg.close()
+
+
+def test_passes_resolve_unreachable_zero():
+    # The second child has lost the last bin. A common ancestor must
+    # retain it to also explain the first child, so it cannot be reached
+    # from that second profile by any number of doublings.
+    with Model(ModelConfig(x2_gain=True)) as model:
+        l, r = model.string('12X28X'), model.string('11X40X')
+        child = model.join(l, r)
+        assert child.offset == 6
+        with pytest.raises(RuntimeError, match='No reachable child'):
+            model.resolve('11X40X', child)
+        assert model.resolve('12X28X', child) == ('12X22X', 12)
+        for msg in (child, l, r):
+            msg.close()
+
+
+def test_passes_one_event_repeated_columns():
+    # A single gain or loss over the entire run gives two tied ancestors.
+    # An interior breakpoint needs a second event.
+    with Model(ModelConfig(x2_gain=True, no_wgd=True)) as model:
+        x, y = '1' * 24, '2' * 24
+        l, r = model.string(x), model.string(y)
+        child = model.join(l, r)
+        assert child.offset == 1
+        assert model.resolve(x, child) == (x, 1)
+        assert model.resolve(y, child) == (y, 1)
+        assert model.resolve(x[:12] + y[12:], child)[1] == 2
+        for msg in (child, l, r):
+            msg.close()
+
+
 def test_passes_treebench_high_rate_histories():
     # Allele B, chromosome 1 of leaf_167 in the 250-tip Poisson(8) run.
     # Forced scores include the genome-wide charge for each doubling.
