@@ -132,6 +132,21 @@ static void append_column(Chromosomes &parts, char a, char b, bool drop_zeros) {
     }
 }
 
+// A low-cost projection for matrix rows. As in search_pair, the parent
+// and the depth of open intervals on each arm are retained at each
+// column. The last depth bucket merges all larger depths. Dropping the
+// other state can only lower a path cost. When every projected path
+// exceeded cap, cap + 1 remains a lower bound on the integer optimum.
+static int projected_pair_lower(const Model &m, const std::string &x, const std::string &y, int k, int j, int cap) {
+    constexpr int D = 3;
+    auto suffix = passes::estimates<passes::DepthProjection<D, false>>(*m.passes, x, y, k, j, cap);
+    int low = 2 * cap + 1;
+    for (int z = 0; z <= 8; ++z)
+        for (int a = 0; a < D; ++a)
+            for (int b = 0; b < D; ++b) low = std::min(low, a + b + suffix.front().tail[z][a][b]);
+    return (low + 1) / 2;
+}
+
 // The minimum over all WGD choices of (WGD charge + sum of the chromosome scores).
 static double score_chromosomes(Model &m, Chromosomes &chromosomes, bool directed, int *wgd_count,
                                 PairScores *shared = nullptr) {
@@ -231,6 +246,7 @@ static double score_chromosomes(Model &m, Chromosomes &chromosomes, bool directe
     // the answer. This shortcut applies only to scalar pair distances.
     if (scalar_pair) {
         size_t next[9] = {};
+        bool projected[9] = {};
         for (;;) {
             auto it = std::min_element(branches.begin(), branches.end());
             if (it == branches.end() || it->first >= best) return best;
@@ -238,6 +254,30 @@ static double score_chromosomes(Model &m, Chromosomes &chromosomes, bool directe
             auto &i = next[branch];
             while (i < bounds.size() && bounds[i].lower[branch] == bounds[i].upper[branch]) ++i;
             if (i == bounds.size()) return it->first;
+            // Before the first long chromosome of a WGD choice, try
+            // strengthening all its remaining bounds in one sweep.
+            // Recheck the genome-wide ranking before any exact search.
+            if (shared && !projected[branch] && chromosomes[i].first.size() >= 5) {
+                projected[branch] = true;
+                const int k = branch / 3, j = branch % 3;
+                for (size_t h = i; h < bounds.size() && it->first < best; ++h) {
+                    auto &lo = bounds[h].lower[branch];
+                    double hi = bounds[h].upper[branch];
+                    if (lo == hi) continue;
+                    const auto &[a, b] = chromosomes[h];
+                    if (a.size() > 64) continue;
+                    int cap = int(std::min(hi, best - it->first + lo)) - 1;
+                    if (cap <= 2) continue;
+                    int lb = projected_pair_lower(m, a, b, k, j, cap);
+                    if (lb <= lo) continue;
+                    it->first += lb - lo;
+                    lo = lb;
+                    auto pos = m.pair_bounds.find(a + b);
+                    if (pos != m.pair_bounds.end())
+                        pos->second.lower[branch] = std::max(pos->second.lower[branch], lo);
+                }
+                continue;
+            }
             it->first = refine(i++, branch, it->first, best - 1);
             if (i == bounds.size()) best = std::min(best, it->first);
         }

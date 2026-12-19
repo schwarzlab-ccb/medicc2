@@ -460,40 +460,47 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
     auto px = std::string(x.rbegin(), x.rend()), py = std::string(y.rbegin(), y.rend());
     for (int budget = std::max(first_budget, (low + 1) / 2); budget <= cap; ++budget) {
         if (budget >= 4) {
-            // On larger budgets a restricted unit-edit diagram can
-            // find a witness before we enumerate interval assignments.
-            // Failure here never rejects a budget.
-            if (budget >= 7 && budget <= 30 &&
+            // A narrow diagram often supplies a witness before explicit
+            // interval assignments. Only the full diagram can reject.
+            if ((budget >= 7 || x.size() <= 128) && budget <= 30 &&
                 diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::Units))
                 return budget;
-            if (pair_feasible(parts, x, y, k, j, budget, 16, suffix)) return budget;
-            // Several WGDs make even a five-event frontier expensive.
-            // Reuse the current depth bound here, without constructing
-            // the large loss table just for a small budget.
             if constexpr (!std::is_same_v<Table, LossTable>) {
-                if (k + j >= 2 && budget >= 5 && budget < 7 && x.size() <= 128) {
-                    if (diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::Units) ||
-                        diagram::feasible(parts, x, y, k, j, budget, suffix))
+                if (budget <= 8 && x.size() <= 128) {
+                    // Use the small depth projection directly. At these
+                    // budgets building a second projection and trying wider
+                    // beams often costs more than a complete diagram.
+                    if (budget >= 7 &&
+                        diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::BothASA))
                         return budget;
+                    if (diagram::feasible(parts, x, y, k, j, budget, suffix)) return budget;
                     continue;
                 }
-                // Upgrade before building reverse estimates and wider
-                // frontiers that would be recomputed by loss_search.
-                if (budget >= 7 && (k || j || budget >= 10) && x.size() <= 128)
-                    return loss_search(parts, x, y, k, j, cap, budget);
+                if (pair_feasible(parts, x, y, k, j, budget, 16, suffix)) return budget;
+                if (x.size() <= 128) return loss_search(parts, x, y, k, j, cap, budget);
+            } else {
+                if (budget <= 30) {
+                    // All trials use the same forward loss projection.
+                    // Increasing the number of allowed stages can find
+                    // a witness without expanding the full diagram.
+                    for (auto mode : {diagram::Trial::RightASA, diagram::Trial::LeftASA,
+                                      diagram::Trial::BothASA})
+                        if (diagram::feasible(parts, x, y, k, j, budget, suffix, mode))
+                            return budget;
+                    if (budget >= 12 && (k || j)) {
+                        if (diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::LastA))
+                            return budget;
+                        if (budget >= 14 &&
+                            diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::LastASA))
+                            return budget;
+                    }
+                    if (diagram::feasible(parts, x, y, k, j, budget, suffix)) return budget;
+                    continue;
+                }
             }
             if (rev.empty()) rev = estimates<Table>(parts, px, py, k, j, cap);
             if (pair_feasible(parts, px, py, k, j, budget, 40, rev)) return budget;
             if (pair_feasible(parts, x, y, k, j, budget, 96, suffix)) return budget;
-            if (std::is_same_v<Table, LossTable> && budget >= 9 && budget <= 30) {
-                // A local doubling may be needed on only one arm. Try
-                // both assignments in reverse, then ASA on both arms.
-                // All trials include the final block in the restriction.
-                for (auto mode : {diagram::Trial::RightASA, diagram::Trial::LeftASA})
-                    if (diagram::feasible(parts, px, py, k, j, budget, rev, mode)) return budget;
-                if (diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::BothASA))
-                    return budget;
-            }
             if (pair_feasible(parts, px, py, k, j, budget, 160, rev)) return budget;
             if (budget >= 6) {
                 for (auto mode : {Witness::FinalUnits, Witness::LocalDoublings})
@@ -502,22 +509,6 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
                 if (pair_feasible<Table>(parts, px, py, k, j, budget, 200, rev, nullptr,
                                          Witness::LocalDoublings))
                     return budget;
-            }
-        }
-        if constexpr (std::is_same_v<Table, LossTable>) {
-            if (budget <= 30) {
-                // Try progressively longer suffixes before each WGD.
-                // At high budgets a single S there can avoid a very
-                // large full diagram. Neither trial can reject a budget.
-                if (budget >= 9 && (k || j)) {
-                    if (diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::LastA))
-                        return budget;
-                    if (budget >= 14 &&
-                        diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::LastASA))
-                        return budget;
-                }
-                if (diagram::feasible(parts, x, y, k, j, budget, suffix)) return budget;
-                continue;
             }
         }
         if (pair_feasible(parts, x, y, k, j, budget, 0, suffix, rev.empty() ? nullptr : &rev)) return budget;
@@ -543,7 +534,9 @@ inline double pair_cost(const Model &m, const std::string &x, const std::string 
         return messages(m, {linear(x), 0, int(x.size())}, {linear(y), 0, int(y.size())}, k, j, false, cap,
                         false, false)
             .cost;
-    if (x.size() >= 12 && cap >= 7) return search_pair<PlateauTable>(*m.passes, x, y, k, j, cap);
+    // For short inputs the loss projection supersedes the plateau
+    // projection on difficult budgets. Longer inputs keep frontiers.
+    if (x.size() > 128 && cap >= 7) return search_pair<PlateauTable>(*m.passes, x, y, k, j, cap);
     return search_pair<DepthTable>(*m.passes, x, y, k, j, cap);
 }
 } // namespace passes

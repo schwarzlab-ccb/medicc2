@@ -887,6 +887,25 @@ def test_passes_treebench_high_rate_histories():
             assert previous == y
 
 
+@pytest.mark.parametrize("capped,x,y,parents", [
+    (False, "00084772", "44405461", ("11113661", "11113672", "11124772")),
+    (True, "22277361X", "55547008X", ("33336112X", "33347222X", "33358112X", "33358222X")),
+])
+def test_passes_reverse_bound_preserves_ties(capped, x, y, parents):
+    # The unrestricted forward solver enumerated these optimal parents at
+    # the first budget where the reverse bound is used. Include repeated
+    # observations, simultaneous losses and a trailing separator.
+    with Model(ModelConfig(x2_gain=True, capped_wgd=capped, no_wgd=True)) as model:
+        left, right = model.string(x), model.string(y)
+        joined = model.join(left, right)
+        assert joined.offset == 8
+        for parent in parents:
+            assert model.resolve(parent, joined) == (parent, 8)
+        joined.close()
+        left.close()
+        right.close()
+
+
 def test_passes_pair_plateaus_and_common_zeros():
     # The original unrestricted pair search found 10 events for this
     # Poisson(5) chromosome. Insert shared zeros within and between runs.

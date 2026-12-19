@@ -95,7 +95,7 @@ to both positions in the original sample order.
 For each chromosome and fixed pair of WGD counts, `medicc/fstengine/src/pass_pair.hpp` computes
 a lower bound on that cost. It keeps the parent CN and the total open
 interval count on each arm. The small table groups depths of six or more.
-For pairs with at least twelve compressed bins and a budget of at least
+For pairs with more than 128 compressed bins and a budget of at least
 seven, the wider table groups depths of ten or more and also records
 whether any D or S reached copy number eight. An earlier doubling can
 flatten a segment even if later losses bring it below eight before a WGD.
@@ -105,7 +105,7 @@ relaxation can only decrease the minimum. The depth buckets never limit
 the actual histories searched.
 
 If the short searches fail, the solver can retry with a more detailed
-bound at seven events with a WGD or ten without. It counts open losses
+bound at nine events. It counts open losses
 in the final B, grouping four or more together, and groups total depth
 from eight upwards. The table uses about 152 MiB per cap mode, shared
 by threads and initialized on demand. Only chromosomes with at most
@@ -135,9 +135,9 @@ observation. Each level chooses one count. Subtracting the minimum outgoing
 cost and adding it to the incoming link lets nodes with identical remaining
 costs share storage. At a new bin the solver adds the absolute change from
 each prior count and keeps the pointwise minimum. The initial counts are
-zero and the last bin also pays for closing each interval. The diagram
-is used only for the scalar minimum. It does not choose between tied
-ancestral profiles or reconstruct histories.
+zero and the last bin also pays for closing each interval. For scalar scores this diagram returns the minimum. A separate reverse
+diagram provides bounds during ancestor reconstruction. The forward
+search retains the tied profiles and histories.
 
 Two reductions keep this search exact.
 
@@ -160,24 +160,30 @@ last A or ASA. The S in ASA is still optional, so the trial can share the
 same two-state primitive as the full search. The trials overlap. They
 do not enumerate the Cartesian product of pass counts across blocks.
 
-- At budgets from seven to thirty the first diagram trial uses just A
-  in every block on both arms. If a stronger loss bound is needed, the
-  solver switches before constructing the reverse estimates and wider
-  search frontiers. At nine or more local events, the solver tries
-  ASA on one arm and A on the other,
-  in both assignments, then ASA on both. These trials also restrict
-  the block after the last WGD. The asymmetric trials scan the chromosome
-  in reverse to complement the forward trials. They still charge each
-  interval once. These short trials restrict the boundary cost to
-  within five of the cheapest prefix at intermediate bins and stop
-  if a layer grows beyond 12,000 diagram nodes.
-- The existing trials with a full final block use A before each WGD at
-  budgets of nine or more and can also try ASA there at fourteen or more.
-- At five or six local events, with at least two WGDs across the two
-  arms and at most 128 compressed bins, a small forward search can be
-  followed directly by the A-only trial and the full diagram. Both use
-  the existing depth bound. This avoids enumerating a large frontier or
-  constructing the loss table for a small budget.
+For scalar pairs with up to 128 distinct runs the solver takes these steps.
+
+- From four through eight events it first tries A on both arms. At
+  seven and eight events it can also try ASA on both arms. Failure
+  leads directly to the full decision diagram with the depth bound.
+- From nine through thirty events it can switch to the loss projection.
+  The asymmetric trials use ASA on one arm and A on the other, in both
+  assignments, before trying ASA on both. All three restrict the final
+  block too. Short trials limit intermediate cost to within five of
+  the cheapest prefix and stop above 12,000 nodes in a layer.
+- With a WGD and at least twelve events another trial allows a full
+  final block with A before each WGD. At fourteen events this can be
+  extended to ASA before each WGD.
+- A stage fixed at zero has only one arc. It has no WGD, leaves the
+  label unchanged and adds zero cost, so it can reuse its child's
+  node identifier. At other stages a prior count q with residual
+  budget r only needs to consider counts in [q − r, q + r]. Every
+  other transition costs more than r even before any closing cost.
+
+Longer chromosomes and larger budgets retain the unrestricted frontier
+search. In a distance matrix, before refining a WGD choice on a chromosome
+with at least five runs, a cheaper projection can first strengthen the
+remaining chromosome bounds. This projection merges open counts of two
+or more. It can postpone a WGD choice until it becomes competitive again.
 
 Any path found certifies feasibility. If the trials fail, the full
 search still runs before the solver can reject the budget.
@@ -196,6 +202,17 @@ in the last block. This larger projection is limited to 256 distinct
 suffix tables. It only filters future transitions and leaves the stored
 traceback intact. A large product of child states can skip an optional
 bound without dropping a path.
+
+For a join of two fixed words with no WGD, `pass_suffix.hpp` builds
+a reverse diagram for budgets from eight to eighteen events on at most
+128 distinct runs. It retains initial losses on both arms because a
+fixed prefix can carry either loss into the suffix. At each cut it
+bounds the remaining cost by minimizing the suffix cost plus the
+absolute change from the prefix counts. Repeated observations can be
+omitted in this bound by the triangle inequality. They stay in the
+forward search so an optimal parent can still change at any position.
+Only the forward search records tied parent words. If the index reaches
+its memory threshold the remaining cuts use the regular forward search.
 
 The search tests integer budgets in increasing order. Small forward and
 reverse beams can establish feasibility by finding a concrete path. Extra

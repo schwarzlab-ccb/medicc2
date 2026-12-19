@@ -1,5 +1,6 @@
 #pragma once
 #include "pass_message_bounds.hpp"
+#include "pass_suffix.hpp"
 #include <map>
 
 namespace passes {
@@ -131,6 +132,7 @@ struct EntryKey {
     };
 };
 struct EntryIndex {
+    bool exact_only = false;
     std::unordered_map<EntryKey, int, EntryKey::Hash> exact;
     std::unordered_map<uint64_t, std::map<int, std::vector<int>>> groups;
     static uint64_t id(int l, int r) {
@@ -139,7 +141,7 @@ struct EntryIndex {
     void add(const Entries &out, int i) {
         const auto &t = out[i];
         exact.emplace(EntryKey{t.l, t.r, t.a, t.b}, i);
-        groups[id(t.l, t.r)][t.cost].push_back(i);
+        if (!exact_only) groups[id(t.l, t.r)][t.cost].push_back(i);
     }
     void insert(Entries &out, int l, int r, int cost, const Key &a, const Key &b, int source, int symbol,
                 bool ties) {
@@ -159,20 +161,22 @@ struct EntryIndex {
                 t.incoming.clear();
                 // Earlier buckets can keep the stale index. When testing
                 // dominance the current cost is always read from the entry.
-                groups[id(l, r)][cost].push_back(eq->second);
+                if (!exact_only) groups[id(l, r)][cost].push_back(eq->second);
             }
             if (std::find(t.incoming.begin(), t.incoming.end(), edge) == t.incoming.end())
                 t.incoming.push_back(edge);
             return;
         }
-        for (const auto &[c, ids] : groups[id(l, r)]) {
-            if (c >= cost) break;
-            for (int i : ids) {
-                auto &t = out[i];
-                int penalty = distance(t.a, a) + distance(t.b, b);
-                if (t.cost + penalty < cost ||
-                    (t.cost + penalty == cost && (!ties || t.incoming.front() == edge)))
-                    return;
+        if (!exact_only) {
+            for (const auto &[c, ids] : groups[id(l, r)]) {
+                if (c >= cost) break;
+                for (int i : ids) {
+                    auto &t = out[i];
+                    int penalty = distance(t.a, a) + distance(t.b, b);
+                    if (t.cost + penalty < cost ||
+                        (t.cost + penalty == cost && (!ties || t.incoming.front() == edge)))
+                        return;
+                }
             }
         }
         out.push_back({l, r, cost, a, b, {edge}});
@@ -227,6 +231,8 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
         for (int i = l.length - 1; i >= 0; --i)
             suffix[i] = suffix[i + 1] + bounds[i].cost + (bounds[i].depth > budget);
         if (suffix[0] > 2 * budget) continue;
+        ReverseSuffix reverse(*m.passes, lm, rm, k, j, directed, budget);
+        if (reverse.rejected) continue;
         std::vector<Entries> layers(l.length + 1);
         std::vector<int> alias(l.length + 1);
         std::iota(alias.begin(), alias.end(), 0);
@@ -245,8 +251,13 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                 if (!losses->index.empty()) projected = std::move(losses);
             }
             bool last = i + 1 == l.length || lm[i + 1] == X_BIT;
+            auto cut = reverse.at(i);
             EntryIndex index;
-            int upper = 2 * budget - suffix[i];
+            // The reverse filter already drops infeasible continuations.
+            // Omit the quadratic dominance scan here. Retaining additional
+            // keys is safe because equal states still merge their arcs.
+            index.exact_only = cut != nullptr;
+            int upper = 2 * budget - std::max(suffix[i], cut ? cut->root.cost : 0);
             for (int p = 0; p < int(before.size()); ++p) {
                 const auto &node = before[p];
                 for (fst::ArcIterator<Vec> li(l.fst, node.l); !li.Done(); li.Next())
@@ -290,7 +301,8 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                                             int da = distance(lhs, {}), db = distance(rhs, {});
                                             if (d + da + db <= 2 * budget &&
                                                 (!tail || d + tail->bound(*m.passes, lhs, rhs, da, db, k, j, z)
-                                                              <= 2 * budget))
+                                                              <= 2 * budget) &&
+                                                (!cut || cut->fits(lhs, rhs, 2 * budget - d)))
                                                 index.insert(after, u, v, d, lhs, rhs, p, sym, ties);
                                             return false;
                                         });

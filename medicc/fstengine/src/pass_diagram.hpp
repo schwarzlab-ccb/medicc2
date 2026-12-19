@@ -168,6 +168,7 @@ class Layer {
     Link merge(Link x, Link y) {
         if (x.cost > y.cost || (x.cost == y.cost && x.id > y.id)) std::swap(x, y);
         if (x.id == y.id || y.cost == absent) return x;
+        if (n == 1) return (this + 1)->merge(x, y);
         int extra = y.cost - x.cost;
         uint64_t key = (uint64_t(x.id) << 36) | (uint64_t(y.id) << 8) | extra;
         Link w;
@@ -194,6 +195,24 @@ class Layer {
         loss = op == 0 && h / stages == k;
         step = ops.next[op][h % stages == stages - 1 && h / stages < k][left];
     }
+    // A fixed prefix prevents normalizing the two initial losses.
+    void preserve_losses() { exclude_next = false; }
+    void freeze() {
+        sums = Memo{};
+        visited = Memo{};
+        std::vector<int>().swap(index);
+    }
+    // Query the minimum over suffix costs plus the distance from
+    // the fixed prefix counts. Only full, unlocked layers are used.
+    bool fits(int id, const int *query, int room) const {
+        if (!n) return true;
+        for (int d = 0; d < n; ++d) {
+            auto v = nodes[id][d];
+            int left = room - v.cost - std::abs(d - *query);
+            if (left >= 0 && (this + 1)->fits(v.id, query + 1, left)) return true;
+        }
+        return false;
+    }
     size_t size() const { return nodes.size(); }
     void zero() {
         Node v;
@@ -216,24 +235,33 @@ class Layer {
     Link advance(int id, int mask, int target, const Layer *old, int budget, bool end,
                  bool locked = false, int nearer = 0) {
         if (!n) return (mask & ~nearer & target) ? Link{0, 0} : Link{};
+        // A forced zero stage is the identity, has no boundary cost,
+        // and its only outgoing edge has zero residual cost. Use its
+        // child's identifier directly. A lock applies to one stage.
+        if (n == 1)
+            return (this + 1)->advance(id, mask, target, old + 1, budget, end, false, nearer);
         uint64_t key = (uint64_t(id) << 28) | (nearer << 19) | (mask << 10) | (locked << 8) | budget;
         Link w;
         if (visited.get(key, w)) return w;
         Node v;
-        for (int d = 0; d < (locked ? 1 : n); ++d) {
-            int m = step[d][mask], prev = step[d][nearer];
-            if (!(m & ~prev)) continue;
-            for (int q = 0; q < n; ++q) {
-                auto p = old->nodes[id][q];
-                int cost = p.cost + std::abs(d - q) + (end ? d : 0);
-                if (cost > budget) continue;
-                int alt = prev;
+        // A previous node often has one affordable outgoing count.
+        // Enumerate only the new counts within its boundary budget.
+        for (int q = 0; q < n; ++q) {
+            auto p = old->nodes[id][q];
+            int left = budget - p.cost;
+            if (left < 0) continue;
+            int last = locked ? 0 : std::min(n - 1, q + left);
+            for (int d = std::max(0, q - left); d <= last; ++d) {
+                int cost = std::abs(d - q) + (end ? d : 0);
+                if (cost > left) continue;
+                int m = step[d][mask], alt = step[d][nearer];
+                if (!(m & ~alt)) continue;
                 for (int l = q; l != d; l += q < d ? 1 : -1)
                     alt |= step[l][mask | nearer];
                 if (!(m & ~alt)) continue;
-                auto z = (this + 1)->advance(p.id, m, target, old + 1, budget - cost,
+                auto z = (this + 1)->advance(p.id, m, target, old + 1, left - cost,
                                              end, d && exclude_next, alt);
-                if (z.cost != absent) v[d] = (this + 1)->merge(v[d], z.add(cost));
+                if (z.cost != absent) v[d] = (this + 1)->merge(v[d], z.add(p.cost + cost));
             }
         }
         w = intern(v);
@@ -267,6 +295,8 @@ class Layer {
             return {};
         }
         if (pivot) parents = mask;
+        if (n == 1)
+            return (this + 1)->filter(id, mask, target, t, room, a, b, la, lb, parents);
         // The fields below use fewer than 39 bits altogether. Bypass
         // memoization if the remaining 25 cannot hold the node number.
         bool cacheable = id < (1 << 25);
