@@ -591,6 +591,40 @@ def test_segmental_pairwise_split_rows():
     pd.testing.assert_frame_equal(one, many)
 
 
+@pytest.mark.parametrize("capped", [True, False])
+@pytest.mark.parametrize("no_wgd", [True, False])
+def test_segmental_matrix_matches_independent_scores(capped, no_wgd):
+    # Offset breakpoints, shared zeros, repeated chromosomes and empty
+    # pieces exercise the run merge and reuse across different genomes.
+    blocks = ['1110011122', '1120011122', '2240044221', '2280044411',
+              '3300002222', '0000000000', '2220022222']
+    samples = {f's{i}': f'X{x}XX{blocks[i % 3]}X' for i, x in enumerate(blocks * 2)}
+    config = ModelConfig(x2_gain=True, capped_wgd=capped, no_wgd=no_wgd)
+    expected = pd.DataFrame(0.0, index=list(samples), columns=list(samples))
+    with Model(config) as model:
+        for i, x in enumerate(samples.values()):
+            for j, y in enumerate(samples.values()):
+                if i < j:
+                    expected.iat[i, j] = expected.iat[j, i] = model.score(x, y)
+    for workers in (1, 4):
+        actual = pairwise_distances(samples, config, n_cores=workers)
+        pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+
+
+@pytest.mark.parametrize("words", [[], [''], ['', ''], ['XXX', 'XXX']])
+def test_segmental_empty_matrix_inputs(words):
+    samples = {str(i): word for i, word in enumerate(words)}
+    result = pairwise_distances(samples, ModelConfig(x2_gain=True), n_cores=2)
+    assert result.shape == (len(words), len(words))
+    assert not result.values.any()
+
+
+@pytest.mark.parametrize("bad", ['2X1X', '21X', '2X9', '2X\0'])
+def test_segmental_matrix_rejects_misaligned_or_invalid_input(bad):
+    with pytest.raises(ValueError):
+        pairwise_distances({'a': '1X2', 'b': bad}, ModelConfig(x2_gain=True), n_cores=3)
+
+
 def test_read_fst_selects_the_model():
     assert medicc.io.read_fst() == ModelConfig()
     assert medicc.io.read_fst(no_wgd=True, total_copy_numbers=True) == ModelConfig(True, True)

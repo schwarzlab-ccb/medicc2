@@ -69,6 +69,22 @@ upper bound. A worker clears this cache at 32,768 entries or when the
 caller clears the model. The same chromosome pair can therefore recur in
 different genomes without fixing either genome's WGD choice.
 
+With local doubling enabled, `matrix.hpp` validates the layout once
+per sample and records the end of each run of equal copy numbers. Each
+X gets its own run, including consecutive separators. The scheduler
+passes a row or a strided part of a row to the engine in one call.
+Merging two run lists visits the union of their change positions, the
+same columns as shortening the two profiles together. Only the scalar
+distance uses this representation. Ancestral reconstruction keeps the
+original profiles and all possible breakpoints.
+
+Workers on a single matrix can also reuse completed chromosome scores
+across rows. For a fixed model, the two strings and the two WGD counts
+determine this cost. The shared cache covers pieces of 3 to 64 bins
+searched with room for at least three edits and clears at 65,536 keys.
+Only lookup and insertion take the lock. A failed search within a
+budget is never shared. The cache is released after the workers finish.
+
 For multi-threaded matrices with local doubling enabled, the scheduler
 starts rows with the most changes on a single chromosome first. It splits
 the first few long rows into interleaved sets of columns so neighbouring
@@ -104,7 +120,12 @@ When building any of the three depth tables, the engine precomputes where
 each label can move at each primitive. The two bins move independently
 until the transition charges the absolute difference in their counts.
 The first loss after a WGD has a separate row because the WGD changes
-its input and resets the final-block loss count.
+its input and resets the final-block loss count. A transition applies
+to all 45 unordered parent CN pairs. The engine updates their costs
+together, using one byte per pair. Even 24 stages of eight boundaries
+each fit below the unreachable value of 247. For each stage the temporary
+matrix contains only reachable labels. The exported table retains its
+full indexing and uses 255 for unreachable entries.
 
 For these hard scalar pairs up to 30 local events, `pass_diagram.hpp`
 stores the cost for every surviving vector of open counts in a weighted
@@ -139,8 +160,10 @@ last A or ASA. The S in ASA is still optional, so the trial can share the
 same two-state primitive as the full search. The trials overlap. They
 do not enumerate the Cartesian product of pass counts across blocks.
 
-- With the loss table, the first diagram trial uses just A in every
-  block on both arms. At nine or more local events, the solver tries
+- At budgets from seven to thirty the first diagram trial uses just A
+  in every block on both arms. If a stronger loss bound is needed, the
+  solver switches before constructing the reverse estimates and wider
+  search frontiers. At nine or more local events, the solver tries
   ASA on one arm and A on the other,
   in both assignments, then ASA on both. These trials also restrict
   the block after the last WGD. The asymmetric trials scan the chromosome

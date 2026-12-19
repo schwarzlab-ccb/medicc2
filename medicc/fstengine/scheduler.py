@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from medicc.fstengine import shortening
-from medicc.fstengine.model import Model
+from medicc.fstengine.model import Model, _PairMatrix
 
 logger = logging.getLogger(__name__)
 
@@ -50,23 +50,23 @@ def pairwise_distances(cn_str_dict, config, n_cores=1):
     samples = list(cn_str_dict.keys())
     n = len(samples)
     distances = np.zeros((n, n), dtype=float)
-    prepared = [shortening.prepare(cn_str_dict[sample]) for sample in samples]
     models = _WorkerModels(config)
+    matrix = None
+    if config is not None and config.x2_gain:
+        matrix = _PairMatrix([cn_str_dict[sample] for sample in samples], config)
+    else:
+        prepared = [shortening.prepare(cn_str_dict[sample]) for sample in samples]
 
     workers = n_cores or 1
 
     def jobs():
         rows = range(n - 1)
-        split = workers > 1 and config is not None and config.x2_gain
+        split = workers > 1 and matrix is not None
         if split:
             # A single long, fragmented chromosome can dominate a row.
             # Start those rows early and distribute neighbouring columns
             # across workers. Keep ordinary rows together for cache reuse.
-            def longest_run(i):
-                values, keep = prepared[i]
-                return max(map(len, values[keep].tobytes().split(b'X')))
-
-            rows = sorted(rows, key=longest_run, reverse=True)
+            rows = sorted(rows, key=matrix.longest.__getitem__, reverse=True)
         for rank, i in enumerate(rows):
             step = 1
             if split and rank < workers:
@@ -77,7 +77,10 @@ def pairwise_distances(cn_str_dict, config, n_cores=1):
 
     def score_row(i, start, step):
         model = models.get()
-        row = [model.score(*shortening.pair(prepared[i], prepared[j])) for j in range(start, n, step)]
+        if matrix is not None:
+            row = matrix.row(model, i, start, step)
+        else:
+            row = [model.score(*shortening.pair(prepared[i], prepared[j])) for j in range(start, n, step)]
         model._finish_row() # keep the bounded exact scores; release row-local FSTs
         return i, slice(start, n, step), row
 
@@ -88,6 +91,8 @@ def pairwise_distances(cn_str_dict, config, n_cores=1):
                 distances[i, columns] = row
                 distances[columns, i] = row
     finally:
+        if matrix is not None:
+            matrix.close()
         models.close()
 
     return pd.DataFrame(distances, index=samples, columns=samples)

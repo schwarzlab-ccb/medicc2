@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,14 +47,34 @@ static double greedy_pair(const PairGraph &graph) {
     return infinity;
 }
 
+// One matrix, one model configuration. Workers retain private search
+// state and local caches. Share only completed chromosome scores. Two
+// workers can miss together and solve independently without blocking.
+struct PairScores {
+    std::mutex mutex;
+    std::unordered_map<std::string, double> scores;
+
+    double lookup(const std::string &key) {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = scores.find(key);
+        return it == scores.end() ? -1 : it->second;
+    }
+    void store(const std::string &key, double value) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (scores.size() >= 65536) scores.clear();
+        scores.emplace(key, value);
+    }
+};
+
 // The score with the WGD choice FIXED: one chromosome piece, exactly k (left) and j (right) WGDs.
 // Returns the exact cost without the WGD charge, or infinity if it costs more than cap (not cached then).
 // score() minimizes this over all (k, j) and adds k + j. Only score() calls it; never used by join/resolve.
 //   directed = false: K(x, y), pair graph + A*    directed = true: T(x -> y), make_graph + Dijkstra
-static double fixed(Model &m, const std::string &x, const std::string &y, int k, int j, bool directed, double cap) {
+static double fixed(Model &m, const std::string &x, const std::string &y, int k, int j, bool directed, double cap,
+                    PairScores *shared = nullptr) {
     // K is symmetric: always search in the order the cache key uses.
     if (!directed && (x > y || (x == y && k > j)))
-        return fixed(m, y, x, j, k, false, cap);
+        return fixed(m, y, x, j, k, false, cap, shared);
     const std::string key = score_key(x, y, k, j, directed);
     const auto known = m.chromosome_scores.find(key);
     if (known != m.chromosome_scores.end())
@@ -62,7 +83,16 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     if (m.x2_gain && directed) {
         value = passes::directed(m, x, y, j, cap);
     } else if (m.x2_gain) {
-        value = passes::pair_cost(m, x, y, k, j, cap);
+        // Bound shared key storage and avoid synchronization on tiny searches.
+        if (shared && x.size() > 2 && x.size() <= 64 && cap >= 3) {
+            value = shared->lookup(key);
+            if (value < 0) {
+                value = passes::pair_cost(m, x, y, k, j, cap);
+                if (std::isfinite(value)) shared->store(key, value);
+            }
+        } else {
+            value = passes::pair_cost(m, x, y, k, j, cap);
+        }
     } else if (!directed) {
         // Pairs A* on the filtered pair graph (pair_filter.hpp). The filter reads the cap from graph.budget
         // which search() lowers whenever it finds a cheaper answer
@@ -84,29 +114,27 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     return value;
 }
 
-// The minimum over all WGD choices of (WGD charge + sum of the chromosome scores).
-static double score(Model &m, const std::string &x, const std::string &y, bool directed, int *wgd_count=nullptr) {
-    compatible(x, y);
-    // One entry per chromosome: [(chr_1_x, chr_1_y), (chr_2_x, chr_2_y), ...] (the X is dropped:
-    // A and AD restart there). Inside a chromosome, a column equal to the previous one in BOTH
-    // strings is dropped too: the events that change the previous column can cover it at no
-    // extra cost.
-    std::vector<std::pair<std::string, std::string>> chromosomes(1);
-    for (size_t i = 0; i < x.size(); ++i) {
-        if (x[i] == 'X') {
-            chromosomes.emplace_back();
-            continue;
-        }
-        // In the free-ancestor distance an aligned zero can always be
-        // restored with parent zero and both arms carrying their counts.
-        // Deleting that bin cannot increase boundary variation either.
-        if (m.x2_gain && !directed && x[i] == '0' && y[i] == '0') continue;
-        auto &s = chromosomes.back();
-        if (s.first.empty() || s.first.back() != x[i] || s.second.back() != y[i]) {
-            s.first += x[i];
-            s.second += y[i];
-        }
+using Chromosomes = std::vector<std::pair<std::string, std::string>>;
+
+// X restarts all intervals. Aligned repeats can extend the same events.
+// In a free-ancestor x2 score, a shared zero can also be restored with
+// parent zero and both arms carrying their counts.
+static void append_column(Chromosomes &parts, char a, char b, bool drop_zeros) {
+    if (a == 'X') {
+        parts.emplace_back();
+        return;
     }
+    if (drop_zeros && a == '0' && b == '0') return;
+    auto &[x, y] = parts.back();
+    if (x.empty() || x.back() != a || y.back() != b) {
+        x += a;
+        y += b;
+    }
+}
+
+// The minimum over all WGD choices of (WGD charge + sum of the chromosome scores).
+static double score_chromosomes(Model &m, Chromosomes &chromosomes, bool directed, int *wgd_count,
+                                PairScores *shared = nullptr) {
     // Shortest first: cheap chromosomes use up the budget early and stop a hopeless (k, j) sooner.
     std::stable_sort(chromosomes.begin(), chromosomes.end(),
                      [](const auto &a, const auto &b) { return a.first.size() < b.first.size(); });
@@ -184,7 +212,7 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
         double upper = bounds[i].upper[branch];
         double room = std::min(limit - other, upper - 1);
         int k = branch / 3, j = branch % 3;
-        double value = fixed(m, c.first, c.second, k, j, directed, room);
+        double value = fixed(m, c.first, c.second, k, j, directed, room, shared);
         if (!std::isfinite(value) && room == upper - 1) {
             value = upper;
             cache_score(m, score_key(c.first, c.second, k, j, directed), value);
@@ -232,4 +260,12 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
     if (wgd_count)
         *wgd_count = best_branch;
     return best;
+}
+
+static double score(Model &m, const std::string &x, const std::string &y, bool directed, int *wgd_count = nullptr) {
+    compatible(x, y);
+    Chromosomes chromosomes(1);
+    for (size_t i = 0; i < x.size(); ++i)
+        append_column(chromosomes, x[i], y[i], m.x2_gain && !directed);
+    return score_chromosomes(m, chromosomes, directed, wgd_count);
 }

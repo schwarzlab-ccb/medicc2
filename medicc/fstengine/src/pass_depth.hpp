@@ -36,7 +36,6 @@ template <int Buckets, bool Saturation, int LossLevels = 1> struct DepthProjecti
         }
         return d;
     }
-    using Matrix = unsigned char[N][N];
     unsigned char edge[3][9][9][N][N];
     unsigned char single[3][9][9][D];
 
@@ -66,41 +65,73 @@ template <int Buckets, bool Saturation, int LossLevels = 1> struct DepthProjecti
                 for (auto [r, l] : steps[h % stages % 3][x])
                     row.emplace_back(r * D + advance(h, u % D, l, x, r), l);
             }
+        // A state-pair transition is the same for all 45 unordered
+        // parent pairs. Propagate their costs in contiguous byte lanes.
+        constexpr int lanes = 48; // 45 costs padded to a multiple of 16
+        // A stage costs at most eight boundaries. Leave room to add
+        // eight even to an unreachable lane, without overflowing a byte.
+        constexpr unsigned char missing = 255 - 8;
+        static_assert(3 * stages * 8 < missing);
+        struct Costs { unsigned char v[lanes]; };
+        std::vector<Costs> cur(9 * 9), next;
+        std::memset(cur.data(), missing, cur.size() * sizeof(Costs));
+        std::vector<int> from;
+        for (int a = 0, lane = 0; a < 9; ++a) {
+            from.push_back(a * D);
+            for (int b = a; b < 9; ++b)
+                cur[a * 9 + b].v[lane++] = 0;
+        }
         std::memset(single, 255, sizeof single);
-        for (int a = 0; a < 9; ++a)
-            for (int b = a; b < 9; ++b) {
-                auto buf = std::make_unique<Matrix[]>(2);
-                std::memset(buf[0], 255, sizeof buf[0]);
-                buf[0][a * D][b * D] = 0;
-                for (int h = 0; h < 3 * stages; ++h) {
-                    auto &cur = buf[h & 1], &next = buf[1 - (h & 1)];
-                    std::memset(next, 255, sizeof next);
-                    int phase = h && h % stages == 0 ? stages : h % stages;
-                    const auto *move = moves.get() + phase * N;
-                    for (int u = 0; u < N; ++u)
-                        for (int v = 0; v < N; ++v) {
-                            int cost = cur[u][v];
-                            if (cost == 255) continue;
-                            for (auto [r, l] : move[u])
-                                for (auto [s, t] : move[v]) {
-                                    auto &dst = next[r][s];
-                                    dst = std::min<int>(dst, cost + std::abs(l - t));
-                                }
+        std::memset(edge, 255, sizeof edge);
+        for (int h = 0; h < 3 * stages; ++h) {
+            int phase = h && h % stages == 0 ? stages : h % stages;
+            const auto *move = moves.get() + phase * N;
+            // Compact both axes to reachable labels for this stage.
+            // Only the exported tables use the full label numbering.
+            std::vector<int> to;
+            int id[N];
+            std::fill_n(id, N, -1);
+            for (int u : from)
+                for (auto [r, l] : move[u])
+                    if (id[r] < 0) {
+                        id[r] = int(to.size());
+                        to.push_back(r);
+                    }
+            int n = int(from.size()), m = int(to.size());
+            next.resize(m * m);
+            std::memset(next.data(), missing, next.size() * sizeof(Costs));
+            for (int u = 0; u < n; ++u)
+                for (auto [r, l] : move[from[u]]) {
+                    Costs *row = next.data() + id[r] * m;
+                    for (int v = 0; v < n; ++v) {
+                        const auto &cost = cur[u * n + v];
+                        for (auto [s, t] : move[from[v]]) {
+                            auto &dst = row[id[s]];
+                            int d = std::abs(l - t);
+                            for (int lane = 0; lane < lanes; ++lane)
+                                dst.v[lane] = std::min(dst.v[lane], static_cast<unsigned char>(cost.v[lane] + d));
                         }
-                    if ((h + 1) % stages == 0) {
-                        int j = h / stages;
-                        std::memcpy(edge[j][a][b], next, sizeof next);
-                        // All cut costs use absolute differences. Reversing
-                        // the bins transposes the matrix.
-                        if (a != b) {
-                            for (int u = 0; u < N; ++u)
-                                for (int v = 0; v < N; ++v) edge[j][b][a][v][u] = next[u][v];
-                        } else
-                            for (int u = 0; u < N; ++u)
-                                if (!next[u][u]) single[j][a][u / D][u % D] = u % levels;
                     }
                 }
+            if ((h + 1) % stages == 0) {
+                int j = h / stages;
+                for (int a = 0, lane = 0; a < 9; ++a)
+                    for (int b = a; b < 9; ++b, ++lane) {
+                        for (int u = 0; u < m; ++u)
+                            for (int v = 0; v < m; ++v) {
+                                auto val = next[u * m + v].v[lane];
+                                if (val == missing) continue;
+                                edge[j][a][b][to[u]][to[v]] = val;
+                                if (a != b) edge[j][b][a][to[v]][to[u]] = val;
+                            }
+                        if (a == b)
+                            for (int u = 0; u < N; ++u)
+                                if (edge[j][a][a][u][u] == 0) single[j][a][u / D][u % D] = u % levels;
+                    }
             }
+            cur.swap(next);
+            from.swap(to);
+        }
     }
 };
 

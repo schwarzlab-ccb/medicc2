@@ -19,6 +19,7 @@
 #include "search.hpp"
 #include "messages.hpp"
 #include "scoring.hpp"
+#include "matrix.hpp"
 #include "bounds.hpp"
 #include "history.hpp"
 
@@ -179,6 +180,31 @@ double fstengine_score(void *m, const char *x, const char *y, int directed) {
     try {
         auto &model = *static_cast<Model *>(m);
         return score(model, x, y, directed != 0);
+    } catch (const std::exception &e) {
+        error = e.what();
+        return -1;
+    }
+}
+
+// Inputs and results belong to the calling matrix job. A model is
+// used by a single worker, while the matrix can be shared by all workers.
+void *fstengine_matrix(const char *const *words, size_t count, int capped, size_t *longest) {
+    try {
+        return new PairMatrix(words, count, capped != 0, longest);
+    } catch (const std::exception &e) {
+        error = e.what();
+        return nullptr;
+    }
+}
+
+void fstengine_matrix_free(void *matrix) {
+    delete static_cast<PairMatrix *>(matrix);
+}
+
+int fstengine_matrix_row(void *matrix, void *model, size_t i, size_t start, size_t step, double *out) {
+    try {
+        static_cast<PairMatrix *>(matrix)->row(*static_cast<Model *>(model), i, start, step, out);
+        return 0;
     } catch (const std::exception &e) {
         error = e.what();
         return -1;

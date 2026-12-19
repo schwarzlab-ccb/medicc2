@@ -9,12 +9,12 @@ struct Label {
     int z, a, b, cost;
 };
 
-// Dense loss labels make the direct loop over all label pairs expensive.
+// Dense projected labels make the direct loop over all label pairs expensive.
 // At a given bin each child symbol is fixed. Each next label thus has
 // exactly one right-to-left edge row per parent and arm. Use the transpose
 // symmetry of the edge tables to access that row contiguously.
-struct LossRelaxation {
-    static constexpr int N = LossTable::D;
+template <class Table> struct DenseRelaxation {
+    static constexpr int N = Table::D;
     static constexpr int pad = (N + 15) / 16 * 16;
     static constexpr int none = 10000;
     using Costs = uint16_t[pad];
@@ -22,7 +22,7 @@ struct LossRelaxation {
     // Pull a pair of neighbouring children through one relaxed transition.
     // For given current parent z group the remote labels by (parent, left).
     // First minimize over the remote right arm, then over the remote left.
-    void compute(const LossTable &t, const std::vector<Label> &next,
+    void compute(const Table &t, const std::vector<Label> &next,
                 int k, int j, int z, int u, int v) {
         struct Group { int parent, left; };
         int idx[9][N] = {};
@@ -61,7 +61,7 @@ inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std
     constexpr int D = Table::levels, N = Table::D;
     std::vector<Estimate<Table>> suffix(x.size());
     std::vector<Label> next, here;
-    std::unique_ptr<LossRelaxation> dense;
+    std::unique_ptr<DenseRelaxation<Table>> dense;
     for (int i = int(x.size()) - 1; i >= 0; --i) {
         auto &s = suffix[i];
         s.best = INF;
@@ -71,10 +71,13 @@ inline std::vector<Estimate<Table>> estimates(const Primitives &parts, const std
             // The 255 sentinel exceeds twice the cap here. All finite
             // sums fit in uint16_t, with room for two edge costs.
             bool use_dense = false;
-            if constexpr (std::is_same_v<Table, LossTable>) {
-                use_dense = next.size() > 128 && cap <= 60;
+            if constexpr (Table::marked) {
+                // Both the plateau and loss projections can have dense
+                // layers. On small layers the direct scan is cheaper.
+                constexpr size_t threshold = std::is_same_v<Table, LossTable> ? 128 : 90;
+                use_dense = next.size() > threshold && cap <= 60;
                 if (use_dense) {
-                    if (!dense) dense = std::make_unique<LossRelaxation>();
+                    if (!dense) dense = std::make_unique<DenseRelaxation<Table>>();
                     dense->compute(t, next, k, j, z, u, v);
                 }
             }
@@ -457,6 +460,12 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
     auto px = std::string(x.rbegin(), x.rend()), py = std::string(y.rbegin(), y.rend());
     for (int budget = std::max(first_budget, (low + 1) / 2); budget <= cap; ++budget) {
         if (budget >= 4) {
+            // On larger budgets a restricted unit-edit diagram can
+            // find a witness before we enumerate interval assignments.
+            // Failure here never rejects a budget.
+            if (budget >= 7 && budget <= 30 &&
+                diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::Units))
+                return budget;
             if (pair_feasible(parts, x, y, k, j, budget, 16, suffix)) return budget;
             // Several WGDs make even a five-event frontier expensive.
             // Reuse the current depth bound here, without constructing
@@ -468,20 +477,15 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
                         return budget;
                     continue;
                 }
-            } else if (budget <= 30 &&
-                       diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::Units)) {
-                return budget;
+                // Upgrade before building reverse estimates and wider
+                // frontiers that would be recomputed by loss_search.
+                if (budget >= 7 && (k || j || budget >= 10) && x.size() <= 128)
+                    return loss_search(parts, x, y, k, j, cap, budget);
             }
             if (rev.empty()) rev = estimates<Table>(parts, px, py, k, j, cap);
             if (pair_feasible(parts, px, py, k, j, budget, 40, rev)) return budget;
             if (pair_feasible(parts, x, y, k, j, budget, 96, suffix)) return budget;
-            // A small frontier can hide millions of discarded transitions.
-            // Upgrade before enumeration, after cheap attempts at a witness.
-            // The cap on temporary storage only chooses between exact solvers.
-            if constexpr (!std::is_same_v<Table, LossTable>) {
-                if (budget >= 7 && (k || j || budget >= 10) && x.size() <= 128)
-                    return loss_search(parts, x, y, k, j, cap, budget);
-            } else if (budget >= 9 && budget <= 30) {
+            if (std::is_same_v<Table, LossTable> && budget >= 9 && budget <= 30) {
                 // A local doubling may be needed on only one arm. Try
                 // both assignments in reverse, then ASA on both arms.
                 // All trials include the final block in the restriction.

@@ -57,6 +57,7 @@ def library():
     #  short aliases: p = void*, i = int, s = char*, d = double
     p, i, s, d = ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_double
 
+    size = ctypes.c_size_t
     signatures = { # (return type, [argument type])
         'am_error': (s, []),
         'fstengine_load': (p, [s, i, i]),
@@ -68,6 +69,9 @@ def library():
         'fstengine_join': (p, [p, p, p]),
         'fstengine_resolve': (s, [p, s, p, ctypes.POINTER(d)]),
         'fstengine_score': (d, [p, s, s, i]),
+        'fstengine_matrix': (p, [ctypes.POINTER(s), size, i, ctypes.POINTER(size)]),
+        'fstengine_matrix_free': (None, [p]),
+        'fstengine_matrix_row': (i, [p, p, size, size, size, ctypes.POINTER(d)]),
         'fstengine_branch_score': (d, [p, s, s, ctypes.POINTER(i)]),
         'fstengine_history': (s, [p, s, s]),
         'fstengine_history_from_score': (s, [p, s, s, d, i]),
@@ -259,3 +263,32 @@ class Model:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class _PairMatrix:
+    """One prepared x2 matrix. Close after all worker threads have joined."""
+
+    def __init__(self, profiles, config):
+        self.lib = library()
+        self.n = len(profiles)
+        for word in profiles:
+            Model.check_profile(word)
+        words = (ctypes.c_char_p * self.n)(*(s.encode('ascii') for s in profiles))
+        self.longest = (ctypes.c_size_t * self.n)()
+        self.handle = self.lib.fstengine_matrix(words, self.n, config.capped_wgd, self.longest)
+        if not self.handle:
+            raise ValueError(self.lib.am_error().decode())
+
+    def row(self, model, i, start, step):
+        model.check_open()
+        if not self.handle or not 0 <= i < start < self.n or step <= 0:
+            raise ValueError("Invalid pair matrix job.")
+        result = (ctypes.c_double * len(range(start, self.n, step)))()
+        if self.lib.fstengine_matrix_row(self.handle, model.handle, i, start, step, result):
+            raise RuntimeError(self.lib.am_error().decode())
+        return result
+
+    def close(self):
+        if self.handle:
+            self.lib.fstengine_matrix_free(self.handle)
+            self.handle = None
