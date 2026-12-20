@@ -61,7 +61,11 @@ class Memo {
         if (!slot.key) ++used;
         slot = {key + 1, v};
     }
+    void trim() {
+        if (slots.size() > 256) *this = Memo{};
+    }
     void clear() {
+        if (!used) return;
         for (auto &s : slots) s.key = 0;
         used = 0;
     }
@@ -227,6 +231,46 @@ class Layer {
     }
     void prepare_filter() { visited.clear(); }
 
+    void trim() {
+        // Keep only small allocations across chromosome searches.
+        if (nodes.capacity() > 64) std::vector<Node>().swap(nodes);
+        if (index.size() > 128) std::vector<int>().swap(index);
+        sums.trim();
+        visited.trim();
+    }
+
+    // Only a feasibility decision is needed at the last observation.
+    // End every interval here. For an old count q and a new d the
+    // boundary cost is |d-q| + d = q + 2 max(0, d-q). All d <= q
+    // can therefore propagate one union of masks at exactly the same
+    // cost. Locks and nearer masks discard dominated paths only.
+    // They are unnecessary for feasibility here: all remaining
+    // transitions are legal and every interval closes at this bin.
+    // No new diagram, normalization or traceback is required.
+    bool finish(int id, int mask, int target, const Layer *old, int budget) {
+        if (!n) return mask & target;
+        if (n == 1) return (this + 1)->finish(id, mask, target, old + 1, budget);
+        uint64_t key = (uint64_t(id) << 16) | (mask << 7) | budget;
+        Link unused;
+        if (visited.get(key, unused)) return false;
+        for (int q = 0; q < n; ++q) {
+            const auto &p = old->nodes[id][q];
+            int left = budget - p.cost - q;
+            if (left < 0) continue;
+            int both = 0;
+            for (int d = 0; d <= q; ++d) both |= step[d][mask];
+            if (both && (this + 1)->finish(p.id, both, target, old + 1, left)) return true;
+            for (int d = q + 1; d < n && left >= 2; ++d) {
+                left -= 2;
+                int next = step[d][mask];
+                if (next && (this + 1)->finish(p.id, next, target, old + 1, left)) return true;
+            }
+        }
+        // Only failures survive a depth-first search for one witness.
+        visited.put(key, {});
+        return false;
+    }
+
     // On the left arm walk from the observation back to the possible
     // parents. On the right walk forward from this same set. A state
     // in 'nearer' can also be reached by changing a strict subset of the
@@ -244,6 +288,7 @@ class Layer {
         Link w;
         if (visited.get(key, w)) return w;
         Node v;
+        bool found = false;
         // A previous node often has one affordable outgoing count.
         // Enumerate only the new counts within its boundary budget.
         for (int q = 0; q < n; ++q) {
@@ -261,10 +306,13 @@ class Layer {
                 if (!(m & ~alt)) continue;
                 auto z = (this + 1)->advance(p.id, m, target, old + 1, left - cost,
                                              end, d && exclude_next, alt);
-                if (z.cost != absent) v[d] = (this + 1)->merge(v[d], z.add(p.cost + cost));
+                if (z.cost == absent) continue;
+                found = true;
+                auto link = z.add(p.cost + cost);
+                v[d] = v[d].cost == absent ? link : (this + 1)->merge(v[d], link);
             }
         }
-        w = intern(v);
+        if (found) w = intern(v);
         visited.put(key, w);
         return w;
     }
@@ -321,6 +369,24 @@ class Layer {
     }
 };
 
+// Only the scalar search uses the scratch diagrams. It is not recursive.
+// Each worker keeps the allocation, never the contents of a solved query.
+// A separate terminal layer is required when the next search is shorter.
+struct Scratch {
+    std::vector<Layer> a, b;
+    void start(int size) {
+        a.resize(size);
+        b.resize(size);
+        a.back() = Layer{};
+        b.back() = Layer{};
+        for (auto &layer : a) layer.reset();
+    }
+    void trim() {
+        for (auto &layer : a) layer.trim();
+        for (auto &layer : b) layer.trim();
+    }
+};
+
 // The caller uses this representation only up to 30 events. Thus an
 // affordable state has depth <=30 and residual boundary cost <=60.
 template <class Table>
@@ -335,7 +401,13 @@ inline bool feasible(const Primitives &parts, const std::string &x, const std::s
     // a work stop here only means that we must try a broader search.
     const bool pre_wgd = trial == Trial::LastA || trial == Trial::LastASA;
     const size_t trial_limit = pre_wgd ? (trial == Trial::LastA ? 120000 : 240000) : 12000;
-    std::vector<Layer> a(stages * (k + j + 2) + 1), b(a.size());
+    static thread_local Scratch scratch;
+    scratch.start(stages * (k + j + 2) + 1);
+    struct Trim {
+        Scratch &s;
+        ~Trim() { s.trim(); }
+    } trim{scratch};
+    auto &a = scratch.a, &b = scratch.b;
     bool px = x.find('0') == std::string::npos, py = y.find('0') == std::string::npos;
     for (auto *v : {a.data(), b.data()}) {
         for (int h = (k + 1) * stages - 1; h >= 0; --h) (v++)->setup(ops, h, k, true, px, py, layout);
@@ -350,15 +422,14 @@ inline bool feasible(const Primitives &parts, const std::string &x, const std::s
         int room = 2 * budget - root.cost - (last ? 0 : suffix[i].best);
         if (trial != Trial::Full && !last) room = std::min(room, pre_wgd ? 3 : 5);
         if (room < 0) return false;
-        auto w = b[0].advance(root.id, u, v, a.data(), room, last);
+        if (last) return b[0].finish(root.id, u, v, a.data(), room);
+        auto w = b[0].advance(root.id, u, v, a.data(), room, false);
         if (w.cost == absent) return false;
         root = w.add(root.cost);
-        if (!last) {
-            for (auto &t : b) t.prepare_filter();
-            w = b[0].filter(root.id, u, v, suffix[i], 2 * budget - root.cost);
-            if (w.cost == absent) return false;
-            root = w.add(root.cost);
-        }
+        for (auto &t : b) t.prepare_filter();
+        w = b[0].filter(root.id, u, v, suffix[i], 2 * budget - root.cost);
+        if (w.cost == absent) return false;
+        root = w.add(root.cost);
         if (trial != Trial::Full) {
             size_t nodes = 0;
             for (const auto &level : b) nodes += level.size();

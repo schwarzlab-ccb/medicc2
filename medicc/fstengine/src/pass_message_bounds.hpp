@@ -101,30 +101,47 @@ struct MessageBounds {
         std::sort(options.begin(), options.end(), [](auto a, auto b) { return a.cost < b.cost; });
         auto &s = tails.emplace_back();
         auto &list = labels.emplace_back();
-        s.suffix.resize(9 * d * d);
+        s.suffix.assign(9 * d * d, INF);
         s.best = INF;
         for (int z = 0; z < 9; ++z) {
             s.low[z] = INF;
-            for (int da = 0; da < d; ++da)
-                for (int db = 0; db < d; ++db) {
-                    auto &best = s.suffix[(z * d + da) * d + db];
-                    best = INF;
-                    if ((directed && (z != x || da)) || t.single[k][z][x][da] == 255 ||
-                        t.single[j][z][y][db] == 255)
-                        continue;
-                    int depth = da % Table::levels + db % Table::levels;
-                    best = std::min(INF, depth + terminal);
+            for (int da = 0; da < d; ++da) {
+                if ((directed && (z != x || da)) || t.single[k][z][x][da] == 255) continue;
+                auto row = s.suffix.data() + (z * d + da) * d;
+                // With many possible suffixes, relax a whole row of
+                // right-arm depths at a time. Reversing a boundary
+                // transposes its costs, so the inner reads are adjacent.
+                // Keep the scalar early exit for sparse layers.
+                bool dense = Table::marked && options.size() >= 96;
+                if (dense) {
                     for (auto q : options) {
-                        if (q.cost >= best) break;
-                        int ca = t.edge[k][z][q.z][x * d + da][q.x];
-                        int cb = t.edge[j][z][q.z][y * d + db][q.y];
-                        best = std::min(best, q.cost + ca + cb);
-                        if (best == depth) break;
+                        auto cost = q.cost + t.edge[k][z][q.z][x * d + da][q.x];
+                        auto edge = t.edge[j][q.z][z][q.y] + y * d;
+                        for (int db = 0; db < d; ++db)
+                            row[db] = std::min(row[db], cost + edge[db]);
                     }
+                }
+                for (int db = 0; db < d; ++db) {
+                    auto &best = row[db];
+                    if (t.single[j][z][y][db] == 255) {
+                        best = INF;
+                        continue;
+                    }
+                    int depth = da % Table::levels + db % Table::levels;
+                    best = std::min(best, depth + terminal);
+                    if (!dense)
+                        for (auto q : options) {
+                            if (q.cost >= best) break;
+                            int ca = t.edge[k][z][q.z][x * d + da][q.x];
+                            int cb = t.edge[j][z][q.z][y * d + db][q.y];
+                            best = std::min(best, q.cost + ca + cb);
+                            if (best == depth) break;
+                        }
                     list.push_back({z, x * d + da, y * d + db, best});
                     s.low[z] = std::min(s.low[z], best);
                     s.best = std::min(s.best, best);
                 }
+            }
         }
     }
 

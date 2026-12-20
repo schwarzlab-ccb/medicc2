@@ -48,6 +48,38 @@ static bool check_trials(const passes::Primitives &parts) {
            !fits("2", "8", 2, Trial::BothASA) && fits("2", "8", 2, Trial::Full);
 }
 
+// Compare the dense right-arm update with a scalar minimum over
+// all reachable next labels in the original boundary direction.
+static bool check_dense_bounds(const passes::Primitives &parts) {
+    using namespace passes;
+    constexpr int d = PlateauTable::D, k = 1, j = 2;
+    const auto &t = depth_table<PlateauTable>(parts);
+    Message l{linear("37"), 0, 2}, r{linear("85"), 0, 2};
+    MessageBounds b(parts, column_masks(l), column_masks(r), k, j, false,
+                    RunLayers(l), RunLayers(r), MessageBounds::Projection::Saturation);
+    std::vector<MessageBounds::Label> options;
+    for (int z = 0; z < 9; ++z)
+        for (int a = 0; a < d; ++a)
+            for (int c = 0; c < d; ++c) {
+                int da = t.single[k][z][7][a], dc = t.single[j][z][5][c];
+                if (da != 255 && dc != 255)
+                    options.push_back({z, 7 * d + a, 5 * d + c, da + dc});
+            }
+    if (options.size() < 96) return false;
+    const auto &tail = b.tails.at(b.index.at(0).at(0));
+    for (int z = 0; z < 9; ++z)
+        for (int a = 0; a < d; ++a)
+            for (int c = 0; c < d; ++c) {
+                int best = INF;
+                if (t.single[k][z][3][a] != 255 && t.single[j][z][8][c] != 255)
+                    for (auto q : options)
+                        best = std::min(best, q.cost + t.edge[k][z][q.z][3 * d + a][q.x] +
+                                               t.edge[j][z][q.z][8 * d + c][q.y]);
+                if (best != tail.suffix.at((z * d + a) * d + c)) return false;
+            }
+    return true;
+}
+
 // Exercise the diagram directly, including budgets at which production
 // dispatch would return early on a witness. Width zero makes the reference
 // enumerate the unrestricted frontier using just the small depth bound.
@@ -114,6 +146,10 @@ int main() {
     for (bool cap : {true, false}) {
         auto m = load_model("medicc/objects/ancestral_parts.txt", cap, true);
         std::cout << (cap ? "Capped " : "Uncapped ") << std::flush;
+        if (!check_dense_bounds(*m.passes)) {
+            std::cerr << "Dense boundary check failed.\n";
+            return 1;
+        }
         if (!check_trials(*m.passes)) {
             std::cerr << "Restricted pass check failed.\n";
             return 1;

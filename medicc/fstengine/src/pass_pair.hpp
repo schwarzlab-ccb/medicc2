@@ -464,16 +464,22 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
             continue;
         }
         if (parts.segmental && budget >= 4) {
+            // On short chromosomes, distinguish saturated copy numbers
+            // before enumerating medium budgets. Rebuild the suffix
+            // because the small projection cannot distinguish plateaus.
+            if constexpr (std::is_same_v<Table, DepthTable>) {
+                if (budget >= 7 && x.size() <= 128)
+                    return search_pair<PlateauTable>(parts, x, y, k, j, cap, budget);
+            }
             // A narrow diagram often supplies a witness before explicit
             // interval assignments. Only the full diagram can reject.
             if ((budget >= 7 || x.size() <= 128) && budget <= 30 &&
                 diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::Units))
                 return budget;
             if constexpr (!std::is_same_v<Table, LossTable>) {
-                if (budget <= 8 && x.size() <= 128) {
-                    // Use the small depth projection directly. At these
-                    // budgets building a second projection and trying wider
-                    // beams often costs more than a complete diagram.
+                if (budget <= 10 && x.size() <= 128) {
+                    // The stronger loss projection is worthwhile only
+                    // after these cheaper diagram proofs fail.
                     if (budget >= 7 &&
                         diagram::feasible(parts, x, y, k, j, budget, suffix, diagram::Trial::BothASA))
                         return budget;

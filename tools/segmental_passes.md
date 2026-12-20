@@ -118,9 +118,11 @@ to both positions in the original sample order.
 For each chromosome and fixed pair of WGD counts, `medicc/fstengine/src/pass_pair.hpp` computes
 a lower bound on that cost. It keeps the parent CN and the total open
 interval count on each arm. The small table groups depths of six or more.
-For pairs with more than 128 compressed bins and a budget of at least
-seven, the wider table groups depths of ten or more and also records
-whether any D or S reached copy number eight. An earlier doubling can
+For pairs with more than 128 compressed bins and an upper bound of at
+least seven, the solver starts with a wider table. On shorter pairs it
+switches to that table when the first unproven budget reaches seven.
+The table groups depths of ten or more and also records whether any
+D or S reached copy number eight. An earlier doubling can
 flatten a segment even if later losses bring it below eight before a WGD.
 At each boundary the bound may choose a new assignment of
 those counts to stages. Every real history is still represented, so this
@@ -128,7 +130,7 @@ relaxation can only decrease the minimum. The depth buckets never limit
 the actual histories searched.
 
 If the short searches fail, the solver can retry with a more detailed
-bound at nine events. It counts open losses
+bound at eleven events. It counts open losses
 in the final B, grouping four or more together, and groups total depth
 from eight upwards. The table uses about 152 MiB per cap mode, shared
 by threads and initialized on demand. Only chromosomes with at most
@@ -158,7 +160,15 @@ observation. Each level chooses one count. Subtracting the minimum outgoing
 cost and adding it to the incoming link lets nodes with identical remaining
 costs share storage. At a new bin the solver adds the absolute change from
 each prior count and keeps the pointwise minimum. The initial counts are
-zero and the last bin also pays for closing each interval. For scalar scores this diagram returns the minimum. A separate reverse
+zero and the last bin also pays for closing each interval.
+
+At the last bin a scalar query only needs to decide whether any path
+fits its budget. Changing a count from q to d and closing it costs
+`|d − q| + d = q + 2 max(0, d − q)`. For d ≤ q, all reachable
+copy numbers can therefore share one mask at the same cost. The search
+stops on its first witness and caches only failed queries. Each worker
+reuses small allocations between pairs, resetting the layers and the
+terminal sentinel before each search. A separate reverse
 diagram provides bounds during ancestor reconstruction. The forward
 search retains the tied profiles and histories.
 
@@ -185,10 +195,10 @@ do not enumerate the Cartesian product of pass counts across blocks.
 
 For scalar pairs with up to 128 distinct runs the solver takes these steps.
 
-- From four through eight events it first tries A on both arms. At
-  seven and eight events it can also try ASA on both arms. Failure
-  leads directly to the full decision diagram with the depth bound.
-- From nine through thirty events it can switch to the loss projection.
+- From four through ten events it first tries A on both arms. From
+  seven through ten it can also try ASA on both arms. Failure leads
+  directly to the full decision diagram using the current projection.
+- From eleven through thirty events it can switch to the loss projection.
   The asymmetric trials use ASA on one arm and A on the other, in both
   assignments, before trying ASA on both. All three restrict the final
   block too. Short trials limit intermediate cost to within five of
@@ -223,7 +233,11 @@ can include the saturation flag in this estimate. If the frontier grows
 beyond 4,096 entries, the solver can also track the number of open losses
 in the last block. This larger projection is limited to 256 distinct
 suffix tables. It only filters future transitions and leaves the stored
-traceback intact. A large product of child states can skip an optional
+traceback intact. For either marked projection with at least 96 possible
+suffixes, the solver updates a row of right-arm depths together. The
+absolute boundary cost is symmetric, so swapping both endpoints puts
+the desired costs next to each other in memory. A large product of
+child states can skip an optional
 bound without dropping a path.
 
 For a join of two fixed words with no WGD, `pass_suffix.hpp` builds
@@ -431,8 +445,9 @@ Use a fresh checkpoint if the model, profiles or original bounds change.
 The per-level operation caches grow to 262,144 slots and then use direct
 mapping. A collision can force recomputation. A miss must terminate even
 when all slots are occupied. The same test compares diagram feasibility
-with the unrestricted frontier at fixed WGD counts, with and without
-capping. With OpenFST in the active conda environment,
+with the unrestricted frontier at fixed WGD counts and checks dense
+suffix rows against scalar minima, with and without capping.
+With OpenFST in the active conda environment,
 run the following from the repository root.
 
 ```sh
