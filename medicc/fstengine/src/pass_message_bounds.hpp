@@ -47,7 +47,13 @@ struct RunLayers {
 // is safe by the triangle inequality for active interval vectors.
 struct MessageBounds {
     enum class Projection { Depth, Saturation, Losses };
-    static constexpr size_t plateau_limit = 512, loss_limit = 256;
+    static constexpr size_t loss_limit = 256;
+    static size_t plateau_limit(const Primitives &p) {
+        // A 22 x 22 table per parent is much smaller than the full
+        // frontier of tied segmental histories that it can prune.
+        // At 4,096 tails this stores at most 69 MiB of suffix costs.
+        return p.segmental ? 4096 : 512;
+    }
     struct Tail {
         int low[9], best;
         std::vector<int> suffix;
@@ -156,7 +162,7 @@ struct MessageBounds {
         if (projection == Projection::Losses)
             build<LossTable>(p, lm, rm, k, j, directed, l, r, loss_limit);
         else if (projection == Projection::Saturation)
-            build<PlateauTable>(p, lm, rm, k, j, directed, l, r, plateau_limit);
+            build<PlateauTable>(p, lm, rm, k, j, directed, l, r, plateau_limit(p));
         else
             build<DepthTable>(p, lm, rm, k, j, directed, l, r, 4096);
     }

@@ -2,6 +2,7 @@
 #include "pass_message_bounds.hpp"
 #include "pass_suffix.hpp"
 #include <map>
+#include "pass_trace.hpp"
 
 namespace passes {
 // Walk the two child acceptors in lockstep. Each branch has its own ASASA
@@ -190,6 +191,19 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
     const int row = directed ? j : 3 * k + j;
     const auto tables = bound_tables(m, directed);
     auto lm = column_masks(l), rm = column_masks(r);
+    // If all possible child words stay positive, each L,G pair can
+    // use the negative and positive parts of its net change. This keeps
+    // the same parent and child words without increasing total variation.
+    auto positive = [](const auto &masks) {
+        return std::none_of(masks.begin(), masks.end(), [](int s) { return s & 1; });
+    };
+    const bool positive_l = m.x2_gain && ties && positive(lm);
+    const bool positive_r = m.x2_gain && ties && positive(rm);
+    auto cancelled = [](const Key &key) {
+        for (auto w : key)
+            if (w & (w >> 8) & 0x000100010001ULL) return false;
+        return true;
+    };
     auto bounds = remaining(lm, rm, row, tables, directed);
     std::vector<int> suffix(l.length + 1);
     double low = lower_bound_message(lm, rm, row, tables);
@@ -218,7 +232,7 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
         // For difficult joins retain the saturation bit, which can
         // distinguish a flat amplified segment from an unmodified one.
         if (projected && !tried_wide && !directed && budget >= 6 &&
-            projected->tails.size() <= MessageBounds::plateau_limit) {
+            projected->tails.size() <= MessageBounds::plateau_limit(*m.passes)) {
             tried_wide = true;
             auto wide = std::make_unique<MessageBounds>(*m.passes, lm, rm, k, j, false, *runl, *runr,
                                                         MessageBounds::Projection::Saturation);
@@ -233,13 +247,16 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
         if (suffix[0] > 2 * budget) continue;
         ReverseSuffix reverse(*m.passes, lm, rm, k, j, directed, budget);
         if (reverse.rejected) continue;
-        std::vector<Entries> layers(l.length + 1);
+        std::vector<TraceLayer> trace(retain ? l.length + 1 : 0);
+        size_t work = 0;
+        Entries before, after;
         std::vector<int> alias(l.length + 1);
         std::iota(alias.begin(), alias.end(), 0);
-        layers[0].push_back({l.fst.Start(), r.fst.Start(), 0, {}, {}, {}});
+        before.push_back({l.fst.Start(), r.fst.Start(), 0, {}, {}, {}});
+        if (retain) trace[0].save(before);
         bool failed = false;
         for (int i = 0; i < l.length; ++i) {
-            auto &before = layers[i], &after = layers[i + 1];
+            after.clear();
             // If a join grows large, also distinguish open losses after
             // the last WGD. Only the bound on future transitions changes.
             // Prior layers and their traceback arcs remain valid.
@@ -296,8 +313,14 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                             if (tail) max_cost = std::min(max_cost, 2 * budget - tail->low[z]);
                             for (int d = best; d <= max_cost; ++d)
                                 for (int a = minl; a <= (directed ? 0 : d - node.cost - minr); ++a) {
+                                    // For this fixed parent and child label, an
+                                    // unchanged arm can defer every edit until
+                                    // the next bin at no extra boundary cost.
+                                    if (ties && ((!minl && a) || (!minr && d - node.cost != a))) continue;
                                     auto push = [&](const Key &lhs) {
+                                        if (positive_l && !cancelled(lhs)) return false;
                                         return right.each(z, d - node.cost - a, [&](const Key &rhs) {
+                                            if (positive_r && !cancelled(rhs)) return false;
                                             int da = distance(lhs, {}), db = distance(rhs, {});
                                             if (d + da + db <= 2 * budget &&
                                                 (!tail || d + tail->bound(*m.passes, lhs, rhs, da, db, k, j, z)
@@ -320,33 +343,41 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                 break;
             }
             int end = runl ? repeat(*runl, *runr, before, after, suffix, lm, i, projected.get()) : i;
-            if (!retain) Entries().swap(before);
-            if (end > i) {
-                // All skipped columns use the same incoming arc list.
-                // Keep the updated child state IDs at the end of the run.
-                after.swap(layers[end + 1]);
-                std::fill(alias.begin() + i + 1, alias.begin() + end + 1, end + 1);
-                i = end;
+            if (retain) {
+                trace[end + 1].save(after);
+                work += size_t(end - i + 1) * after.size();
+                if (end > i)
+                    std::fill(alias.begin() + i + 1, alias.begin() + end + 1, end + 1);
             }
+            before.swap(after);
+            i = end;
         }
         if (failed) continue;
         int best = INF;
-        for (auto &t : layers.back())
+        for (auto &t : before)
             if (l.fst.Final(t.l) != W::Zero() && r.fst.Final(t.r) != W::Zero()) best = std::min(best, t.cost);
         if (best >= INF) continue;
         Search out;
         out.cost = best / 2;
         if (!retain) return out;
-        std::vector<int> ids(layers.back().size(), -1);
+        std::vector<int> ids(before.size(), -1);
         for (size_t t = 0; t < ids.size(); ++t) {
-            auto &e = layers.back()[t];
+            auto &e = before[t];
             if (e.cost != best || l.fst.Final(e.l) == W::Zero() || r.fst.Final(e.r) == W::Zero()) continue;
             ids[t] = out.tight.AddState();
             out.tight.SetFinal(ids[t], W::One());
             if (!ties) break;
         }
+        if (ties && m.x2_gain && work >= 50000) {
+            auto dfa = trace_subsets(trace, alias, ids);
+            if (dfa.Start() >= 0) {
+                out.tight = std::move(dfa);
+                check(out.tight);
+                return out;
+            }
+        }
         for (int i = l.length; i > 0; --i) {
-            std::vector<int> prev(layers[alias[i - 1]].size(), -1);
+            std::vector<int> prev(trace[alias[i - 1]].size(), -1);
             if (ties && prev.size() >= 16) {
                 // Entries with identical labelled successors accept the
                 // same suffix language. Share them before determinization.
@@ -354,7 +385,7 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
                 std::vector<Edges> outgoing(prev.size());
                 for (size_t q = 0; q < ids.size(); ++q)
                     if (ids[q] >= 0)
-                        for (auto [src, lab] : layers[alias[i]][q].incoming)
+                        for (auto [src, lab] : trace[alias[i]].incoming(q))
                             outgoing[src].emplace_back(lab, ids[q]);
                 std::map<Edges, int> unique;
                 for (size_t p = 0; p < outgoing.size(); ++p) {
@@ -375,7 +406,7 @@ inline Search messages(const Model &m, const Message &l, const Message &r, int k
             }
             for (size_t q = 0; q < ids.size(); ++q)
                 if (ids[q] >= 0) {
-                    for (auto [src, lab] : layers[alias[i]][q].incoming) {
+                    for (auto [src, lab] : trace[alias[i]].incoming(q)) {
                         if (prev[src] < 0) prev[src] = out.tight.AddState();
                         out.tight.AddArc(prev[src], Arc(lab, lab, W::One(), ids[q]));
                         if (!ties) break;

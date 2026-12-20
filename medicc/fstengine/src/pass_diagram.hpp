@@ -79,6 +79,9 @@ class Memo {
 struct Maps {
     // op, whether followed by a WGD, direction, count, input mask
     uint16_t next[3][2][2][9][512] = {};
+    // For a change from q to d, these are the outputs reachable
+    // with fewer boundaries, including q but excluding d.
+    uint16_t between[3][2][2][9][9][512] = {};
     explicit Maps(const Primitives &p) {
         for (int op = 0; op < 3; ++op)
             for (int wgd = 0; wgd < 2; ++wgd)
@@ -98,6 +101,14 @@ struct Maps {
                         r[s] = r[s & -s] | r[s & (s - 1)];
                     }
                 }
+        for (int op = 0; op < 3; ++op)
+            for (int wgd = 0; wgd < 2; ++wgd)
+                for (int rev = 0; rev < 2; ++rev)
+                    for (int q = 0; q <= bits[op]; ++q)
+                        for (int d = 0; d <= bits[op]; ++d)
+                            for (int l = q; l != d; l += q < d ? 1 : -1)
+                                for (int m = 0; m < 512; ++m)
+                                    between[op][wgd][rev][q][d][m] |= next[op][wgd][rev][l][m];
     }
 };
 inline const Maps &maps(const Primitives &p) {
@@ -134,6 +145,7 @@ class Layer {
     std::vector<int> index;
     Memo sums, visited;
     const uint16_t (*step)[512] = nullptr;
+    const uint16_t (*between)[9][512] = nullptr;
     int n = 0;
     bool left = false, pivot = false, exclude_next = false, loss = false;
 
@@ -197,7 +209,9 @@ class Layer {
         if (h % stages < stages - suffix_stages(trial, left, h / stages == k)) n = 1;
         exclude_next = (positive && op == (left ? 1 : 0)) || (left && !h);
         loss = op == 0 && h / stages == k;
-        step = ops.next[op][h % stages == stages - 1 && h / stages < k][left];
+        bool wgd = h % stages == stages - 1 && h / stages < k;
+        step = ops.next[op][wgd][left];
+        between = ops.between[op][wgd][left];
     }
     // A fixed prefix prevents normalizing the two initial losses.
     void preserve_losses() { exclude_next = false; }
@@ -301,8 +315,7 @@ class Layer {
                 if (cost > left) continue;
                 int m = step[d][mask], alt = step[d][nearer];
                 if (!(m & ~alt)) continue;
-                for (int l = q; l != d; l += q < d ? 1 : -1)
-                    alt |= step[l][mask | nearer];
+                alt |= between[q][d][mask | nearer];
                 if (!(m & ~alt)) continue;
                 auto z = (this + 1)->advance(p.id, m, target, old + 1, left - cost,
                                              end, d && exclude_next, alt);
@@ -353,8 +366,10 @@ class Layer {
         Link w;
         if (cacheable && visited.get(key, w)) return w;
         Node v;
+        bool changed = false, found = false;
         for (int d = 0; d < n; ++d) {
             auto p = nodes[id][d];
+            if (p.cost == absent) continue;
             if (p.cost <= room) {
                 int l = loss && std::is_same_v<Table, LossTable> ? d : 0;
                 v[d] = (this + 1)->filter(p.id, step[d][mask], target, t, room - p.cost,
@@ -362,8 +377,11 @@ class Layer {
                                          std::min(4, la + (left ? l : 0)),
                                          std::min(4, lb + (left ? 0 : l)), parents).add(p.cost);
             }
+            changed |= !(v[d] == p);
+            found |= v[d].cost != absent;
         }
-        w = intern(v);
+        // A node already belongs to this layer and is normalized.
+        if (found) w = changed ? intern(v) : Link{id, 0};
         if (cacheable) visited.put(key, w);
         return w;
     }

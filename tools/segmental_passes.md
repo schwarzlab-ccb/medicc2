@@ -231,14 +231,16 @@ chromosomes when estimating the cost, while the actual search continues
 to track both child states. From six events upwards, a difficult join
 can include the saturation flag in this estimate. If the frontier grows
 beyond 4,096 entries, the solver can also track the number of open losses
-in the last block. This larger projection is limited to 256 distinct
-suffix tables. It only filters future transitions and leaves the stored
+in the last block. The saturation projection allows 4,096 distinct
+suffix tables with segmental gains and 512 otherwise. The 4,096 tables
+use at most 69 MiB for their cost arrays. The more detailed loss
+projection allows 256 tables. These bounds only filter future
+transitions and leave the stored
 traceback intact. For either marked projection with at least 96 possible
 suffixes, the solver updates a row of right-arm depths together. The
 absolute boundary cost is symmetric, so swapping both endpoints puts
 the desired costs next to each other in memory. A large product of
-child states can skip an optional
-bound without dropping a path.
+child states can skip an optional bound without dropping a path.
 
 For a join of two fixed words with no WGD, `pass_suffix.hpp` builds
 a reverse diagram for budgets from eight to eighteen events on at most
@@ -335,6 +337,29 @@ one possible word for a piece and the other accepts it, that word is the
 unique zero-cost parent. Segmental traceback emits one label per layer,
 so deterministic results can skip determinization. A deterministic,
 trimmed result with one state per layer is already minimal.
+
+For a fixed parent label and fixed child arcs, if an arm can carry all
+counts unchanged, changes on that arm can be deferred to the next bin.
+The triangle inequality bounds the new boundary cost by the old one.
+For a child that stays positive on all its paths, cancelling simultaneous
+losses and gains within each A also preserves both labels. The total
+variation of their signed difference cannot exceed the sum of their
+individual variations. These two reductions keep every optimal parent
+word. They do not use the free-parent reduction that changes the initial
+copy number in a scalar pair search.
+
+Only the two adjacent frontiers need full interval vectors. Earlier
+layers store labelled predecessor lists in contiguous arrays. For a
+segmental join with at least 50,000 entries counted across positions,
+`pass_trace.hpp` marks the states reaching an optimal final, then
+reads the surviving arcs in forward order. Each set of states reached
+by the same prefix has one transition per possible next label. Since
+every arc consumes a bin, the previous sets can be discarded after
+each step. Repeated layers share the arc list but retain separate
+reachability flags and transitions at each original bin. If a layer
+exceeds 65,536 subsets or two million state memberships, the solver
+uses the original backward merging procedure on the same recorded
+arcs. Neither threshold removes any optimal paths.
 
 In the down-pass the parent is fixed. For each genome-wide WGD count,
 there is just one possible child word in the absence of local edits.
@@ -446,7 +471,8 @@ The per-level operation caches grow to 262,144 slots and then use direct
 mapping. A collision can force recomputation. A miss must terminate even
 when all slots are occupied. The same test compares diagram feasibility
 with the unrestricted frontier at fixed WGD counts and checks dense
-suffix rows against scalar minima, with and without capping.
+suffix rows against scalar minima, with and without capping. A separate
+traceback check covers tied prefixes, dead branches and repeated layers.
 With OpenFST in the active conda environment,
 run the following from the repository root.
 

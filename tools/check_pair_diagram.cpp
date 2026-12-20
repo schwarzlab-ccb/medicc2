@@ -4,6 +4,34 @@
 #include <random>
 #include <iostream>
 
+// A nondeterministic first label reaches two live states and a dead
+// branch. Reuse one transition table twice, retaining both positions at
+// which the parent may change its label. Only optimal finals contribute.
+static bool check_trace() {
+    using namespace passes;
+    std::vector<TraceLayer> trace(5);
+    auto save = [&](int i, const std::vector<std::vector<std::pair<int, int>>> &edges) {
+        Entries nodes(edges.size());
+        for (size_t q = 0; q < edges.size(); ++q) nodes[q].incoming = edges[q];
+        trace[i].save(nodes);
+    };
+    save(0, {{}});
+    save(1, {{{0, 3}}, {{0, 3}}, {{0, 3}}});
+    save(3, {{{0, 2}}, {{0, 4}, {1, 3}}, {{2, 6}}});
+    save(4, {{{0, 1}, {1, 2}}, {{2, 7}}});
+    auto f = trace_subsets(trace, {0, 1, 3, 3, 4}, {0, -1});
+    if (f.Start() < 0 || !(f.Properties(fst::kIDeterministic, true) & fst::kIDeterministic))
+        return false;
+    std::vector<int> words;
+    auto visit = [&](auto &self, int q, int prefix) -> void {
+        if (f.Final(q) == W::One()) words.push_back(prefix);
+        for (fst::ArcIterator<Vec> it(f, q); !it.Done(); it.Next())
+            self(self, it.Value().nextstate, 10 * prefix + it.Value().ilabel);
+    };
+    visit(visit, f.Start(), 0);
+    return words == std::vector<int>{3221, 3242, 3332, 3432};
+}
+
 static int check_cache() {
     using namespace passes::diagram;
     Memo memo;
@@ -138,6 +166,10 @@ static bool check_pairs(const passes::Primitives &parts) {
 }
 
 int main() {
+    if (!check_trace()) {
+        std::cerr << "Shared-layer traceback check failed.\n";
+        return 1;
+    }
     if (check_cache()) {
         std::cerr << "Memo cache check failed.\n";
         return 1;
