@@ -30,7 +30,7 @@ struct ReverseSuffix {
     }
     ReverseSuffix(const Primitives &parts, const std::vector<int> &lm, const std::vector<int> &rm,
                   int k, int j, bool directed, int budget) {
-        if (k || j || directed || budget < 8 || budget > 18 || lm.empty()) return;
+        if (!parts.segmental || k || j || directed || budget < 8 || budget > 18 || lm.empty()) return;
         const int n = int(lm.size()) - (lm.back() == X_BIT);
         auto single = [](int m) { return m > 0 && m < X_BIT && !(m & (m - 1)); };
         for (int i = 0; i < n; ++i)

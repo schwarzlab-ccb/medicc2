@@ -459,7 +459,11 @@ inline double search_pair(const Primitives &parts, const std::string &x, const s
     std::vector<Estimate<Table>> rev;
     auto px = std::string(x.rbegin(), x.rend()), py = std::string(y.rbegin(), y.rend());
     for (int budget = std::max(first_budget, (low + 1) / 2); budget <= cap; ++budget) {
-        if (budget >= 4) {
+        if (!parts.segmental && budget >= 4 && budget <= 30 && x.size() <= 128) {
+            if (diagram::feasible(parts, x, y, k, j, budget, suffix)) return budget;
+            continue;
+        }
+        if (parts.segmental && budget >= 4) {
             // A narrow diagram often supplies a witness before explicit
             // interval assignments. Only the full diagram can reject.
             if ((budget >= 7 || x.size() <= 128) && budget <= 30 &&

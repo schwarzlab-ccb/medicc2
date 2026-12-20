@@ -52,7 +52,7 @@ def pairwise_distances(cn_str_dict, config, n_cores=1):
     distances = np.zeros((n, n), dtype=float)
     models = _WorkerModels(config)
     matrix = None
-    if config is not None and config.x2_gain:
+    if config is not None:
         matrix = _PairMatrix([cn_str_dict[sample] for sample in samples], config)
     else:
         prepared = [shortening.prepare(cn_str_dict[sample]) for sample in samples]

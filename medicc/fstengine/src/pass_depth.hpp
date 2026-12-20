@@ -62,6 +62,12 @@ template <int Buckets, bool Saturation, int LossLevels = 1> struct DepthProjecti
                 int x = h == stages ? p.doubled[u / D] : u / D;
                 if (x < 0) continue;
                 auto &row = moves[h * N + u];
+                // Keep the existing projection layout. Six unused
+                // stages are identities in the ordinary A block.
+                if (!p.segmental && h % stages >= 2) {
+                    row.emplace_back(u, 0);
+                    continue;
+                }
                 for (auto [r, l] : steps[h % stages % 3][x])
                     row.emplace_back(r * D + advance(h, u % D, l, x, r), l);
             }
@@ -140,6 +146,14 @@ using PlateauTable = DepthProjection<11, true>;
 using LossTable = DepthProjection<9, true, 5>;
 
 template <class Table = DepthTable> inline const Table &depth_table(const Primitives &p) {
+    if (!p.segmental) {
+        if (p.doubled[8] < 0) {
+            static const auto unit_uncapped = std::make_unique<const Table>(p);
+            return *unit_uncapped;
+        }
+        static const auto unit_capped = std::make_unique<const Table>(p);
+        return *unit_capped;
+    }
     if (p.doubled[8] < 0) {
         static const auto uncapped = std::make_unique<const Table>(p);
         return *uncapped;

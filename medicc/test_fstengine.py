@@ -579,6 +579,20 @@ def test_scheduler_is_independent_of_cores():
     assert results[0] == results[1] == {'a': '11X1', 'b': '22X1', 'r': '11X1'}
 
 
+@pytest.mark.parametrize('capped', [True, False])
+def test_unit_and_segmental_models_do_not_share_bounds(capped):
+    # Frozen reference scores. Exercise both cache orders, including
+    # a two-WGD optimum and a directed transition blocked by LOH.
+    for segmental in [False, True, False]:
+        cfg = ModelConfig(x2_gain=segmental, capped_wgd=capped)
+        with Model(cfg) as model:
+            assert model.score('11111211', '11488811') == (3 if segmental else 6)
+            assert model.branch_score('223X133', '788X733') == (7 if capped else 8, 0 if segmental else 2)
+            assert model.score('228408', '658318') == ((4 if capped else 5) if segmental else 6)
+            assert model.branch_score('228408', '658318') == (math.inf, None)
+            assert model.score('222222222', '488117733') == (5 if segmental else 7)
+
+
 def test_segmental_pairwise_split_rows():
     # Non-divisible ranges, repeated profiles and a fragmented row in
     # the middle. Job order must not affect sample order or distances.
@@ -593,13 +607,14 @@ def test_segmental_pairwise_split_rows():
 
 @pytest.mark.parametrize("capped", [True, False])
 @pytest.mark.parametrize("no_wgd", [True, False])
-def test_segmental_matrix_matches_independent_scores(capped, no_wgd):
+@pytest.mark.parametrize("x2_gain", [False, True])
+def test_matrix_matches_independent_scores(capped, no_wgd, x2_gain):
     # Offset breakpoints, shared zeros, repeated chromosomes and empty
     # pieces exercise the run merge and reuse across different genomes.
     blocks = ['1110011122', '1120011122', '2240044221', '2280044411',
               '3300002222', '0000000000', '2220022222']
     samples = {f's{i}': f'X{x}XX{blocks[i % 3]}X' for i, x in enumerate(blocks * 2)}
-    config = ModelConfig(x2_gain=True, capped_wgd=capped, no_wgd=no_wgd)
+    config = ModelConfig(x2_gain=x2_gain, capped_wgd=capped, no_wgd=no_wgd)
     expected = pd.DataFrame(0.0, index=list(samples), columns=list(samples))
     with Model(config) as model:
         for i, x in enumerate(samples.values()):

@@ -245,7 +245,7 @@ static Message join(Model &m, const Message &l, const Message &r) {
                 break;
             }
             double room = best - total - remaining;
-            if (m.x2_gain && branch == 0) {
+            if (branch == 0) {
                 const auto &[left, right] = parts[i];
                 if (singleton_match(left.fst, right.fst)) {
                     chromosomes[i] = left.fst;
@@ -259,7 +259,7 @@ static Message join(Model &m, const Message &l, const Message &r) {
             // Every chromosome costs >= 0, so this one may use at most best - total
             // search() keeps states equal to the cap, so ties survive
             Search result;
-            if (m.x2_gain)
+            if (m.passes)
                 result = passes::messages(m, parts[i].first, parts[i].second, k, j, false,
                                           room, true);
             else {
@@ -271,7 +271,7 @@ static Message join(Model &m, const Message &l, const Message &r) {
                 break;
             }
             total += result.cost;
-            chromosomes[i] = canonical(std::move(result.tight), m.x2_gain ? parts[i].first.length : -1);
+            chromosomes[i] = canonical(std::move(result.tight), m.passes ? parts[i].first.length : -1);
         }
         if (!feasible)
             continue;
@@ -301,7 +301,7 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
     std::string bestword;
     bool found = false;
     auto [branches, best] = branch_order(m, bounds, true);
-    if (m.x2_gain && !std::isfinite(best)) {
+    if (!std::isfinite(best)) {
         best = parts.single_bin_bound();
         if (!std::isfinite(best)) return {"", infinity};
     }
@@ -320,11 +320,13 @@ static std::pair<std::string, double> resolve(Model &m, const std::string &paren
                 feasible = false;
                 break;
             }
-            if (m.x2_gain && bounds[i].lower[branch] == 0 &&
+            if (bounds[i].lower[branch] == 0 &&
                 parts.copy_if_accepted(i, branch, m.capped_wgd, word))
                 continue;
             const auto &[left, right] = parts.get(i);
             Search result;
+            // The ordinary model keeps its original OpenFST tie-break
+            // when multiple child profiles attain the directed score.
             if (m.x2_gain)
                 result = passes::messages(m, left, right, 0, branch, true,
                                           best - total - remaining, false);

@@ -266,7 +266,7 @@ class Model:
 
 
 class _PairMatrix:
-    """One prepared x2 matrix. Close after all worker threads have joined."""
+    """One prepared distance matrix. Close after all worker threads have joined."""
 
     def __init__(self, profiles, config):
         self.lib = library()

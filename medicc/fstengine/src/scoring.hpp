@@ -80,9 +80,9 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
     if (known != m.chromosome_scores.end())
         return known->second;
     double value;
-    if (m.x2_gain && directed) {
+    if (m.passes && directed) {
         value = passes::directed(m, x, y, j, cap);
-    } else if (m.x2_gain) {
+    } else if (m.passes) {
         // Bound shared key storage and avoid synchronization on tiny searches.
         if (shared && x.size() > 2 && x.size() <= 64 && cap >= 3) {
             value = shared->lookup(key);
@@ -117,7 +117,7 @@ static double fixed(Model &m, const std::string &x, const std::string &y, int k,
 using Chromosomes = std::vector<std::pair<std::string, std::string>>;
 
 // X restarts all intervals. Aligned repeats can extend the same events.
-// In a free-ancestor x2 score, a shared zero can also be restored with
+// In a free-ancestor score, a shared zero can also be restored with
 // parent zero and both arms carrying their counts.
 static void append_column(Chromosomes &parts, char a, char b, bool drop_zeros) {
     if (a == 'X') {
@@ -155,7 +155,7 @@ static double score_chromosomes(Model &m, Chromosomes &chromosomes, bool directe
                      [](const auto &a, const auto &b) { return a.first.size() < b.first.size(); });
     // Per chromosome and WGD choice (branch = 3k + j): a lower bound and the cost of one real history
     // (upper_bound_with_wgd). Both equal: the exact score, cached without a search
-    const bool scalar_pair = m.x2_gain && !directed && !wgd_count;
+    const bool scalar_pair = m.passes && !directed && !wgd_count;
     std::vector<ChromosomeBounds> bounds(chromosomes.size());
     for (size_t i = 0; i < chromosomes.size(); ++i) {
         bounds[i].upper.fill(infinity);
@@ -184,7 +184,7 @@ static double score_chromosomes(Model &m, Chromosomes &chromosomes, bool directe
                 // Either all plateau candidates pay a boundary, or the
                 // chromosome must afford at least the cheapest plateau.
                 // Independently, every open interval at any bin costs one event.
-                if (m.x2_gain && !directed && a.size() > 1 && lower != upper) {
+                if (m.passes && !directed && a.size() > 1 && lower != upper) {
                     const auto t = bound_tables(m);
                     int prev = -1, endpoints = 0, depth = 0, flat = INF;
                     for (size_t c = 0; c < a.size(); ++c) {
@@ -306,6 +306,6 @@ static double score(Model &m, const std::string &x, const std::string &y, bool d
     compatible(x, y);
     Chromosomes chromosomes(1);
     for (size_t i = 0; i < x.size(); ++i)
-        append_column(chromosomes, x[i], y[i], m.x2_gain && !directed);
+        append_column(chromosomes, x[i], y[i], m.passes && !directed);
     return score_chromosomes(m, chromosomes, directed, wgd_count);
 }

@@ -42,7 +42,11 @@ struct Primitives {
     // minus the change in the number of unclosed intervals.
     Options table[3][9][9];
     int doubled[9];
-    Primitives(const Vec &loss, const Vec &gain, const Vec &segment, const Vec &wgd) {
+    // The ordinary model has exactly one L,G per block. Keep its two
+    // counters in the first two fields of each block's normal key.
+    bool segmental;
+    Primitives(const Vec &loss, const Vec &gain, const Vec &segment, const Vec &wgd, bool x2 = true)
+        : segmental(x2) {
         const Vec *parts[] = {&loss, &gain, &segment};
         for (int p = 0; p < 3; ++p) {
             const Vec &f = *parts[p];
@@ -76,20 +80,26 @@ struct Primitives {
 struct Bin {
     const Options *rows[24];
     int tail[25][9];
-    int n;
+    // A block is either two or eight stages. Avoid integer division in
+    // the inner walk over all candidate interval assignments.
+    int n, block_shift, block_mask;
+    int block(int h) const { return h >> block_shift; }
+    int phase(int h) const { return h & block_mask; }
     bool last;
     const Primitives *p;
     int output(int h, int v) const {
-        return h % stages == stages - 1 && h + 1 < n ? p->doubled[v] : v;
+        return phase(h) == block_mask && h + 1 < n ? p->doubled[v] : v;
     }
     void prepare(const Primitives &parts, const Key &prev, int j, int y, bool end) {
         p = &parts;
         last = end;
-        n = stages * (j + 1);
+        block_shift = p->segmental ? 3 : 1;
+        block_mask = (1 << block_shift) - 1;
+        n = (j + 1) << block_shift;
         std::fill_n(tail[n], 9, unreachable);
         tail[n][y] = 0;
         for (int h = n - 1; h >= 0; --h) {
-            rows[h] = p->table[h % stages % 3][active(prev, h)];
+            rows[h] = p->table[phase(h) % 3][active(prev, block(h) * stages + phase(h))];
             for (int x = 0; x < 9; ++x) {
                 int best = unreachable;
                 for (auto &a : rows[h][x]) {
@@ -108,10 +118,10 @@ struct Bin {
             int v = output(h, a.value);
             int left = budget - a.cost - (last ? a.depth : 0);
             if (v < 0 || left < tail[h+1][v]) continue;
-            uint64_t mask = ((uint64_t(1) << a.depth) - 1) << shift[h % stages];
-            path[h / stages] |= mask;
+            uint64_t mask = ((uint64_t(1) << a.depth) - 1) << shift[phase(h)];
+            path[block(h)] |= mask;
             bool stop = walk(h+1, v, left, path, emit);
-            path[h / stages] ^= mask;
+            path[block(h)] ^= mask;
             if (stop) return true;
         }
         return false;
@@ -297,7 +307,7 @@ inline double directed(const Model &m, const std::string &x, const std::string &
         int witness = directed_run(*m.passes, x, y, j, lower, suffix, 16, trace);
         if (witness != INF) return witness;
     }
-    if (j == 0 && !trace && x.size() >= 8 && lower <= upper) {
+    if (m.x2_gain && j == 0 && !trace && x.size() >= 8 && lower <= upper) {
         int result = single_block(*m.passes, x, y, upper, suffix);
         if (result != INF) return result;
         return candidate == INF ? infinity : candidate;

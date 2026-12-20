@@ -89,8 +89,10 @@ static Model load_model(const char *path, bool capped_wgd, bool x2_gain) {
     for (int cn = 0; cn <= (capped_wgd ? 8 : 4); ++cn)
         m.doubling.AddArc(state, Arc(cn + 1, std::min(2 * cn, 8) + 1, W::One(), state));
     m.doubling.AddArc(state, Arc(label('X'), label('X'), W::One(), state));
-    if (m.x2_gain)
-        m.passes = std::make_shared<passes::Primitives>(m.loss, m.gain, segment, m.doubling);
+    // Older model files without segmental primitives retain their
+    // original OpenFST implementation. A stock search never executes S.
+    if (m.x2_gain || segment.NumStates())
+        m.passes = std::make_shared<passes::Primitives>(m.loss, m.gain, segment, m.doubling, x2_gain);
     // a_even: the states of A, but only the arcs that read an even copy number or X
     // (label = CN + 1, X = 10)
     for (int q = 0; q < m.a.NumStates(); ++q)

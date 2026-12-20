@@ -2,7 +2,7 @@
 
 #include "scoring.hpp"
 
-// Immutable runs shared for the lifetime of a single x2 distance matrix.
+// Immutable runs shared for the lifetime of a single distance matrix.
 // A run ends just before the next change. Consecutive Xs remain separate.
 struct PairMatrix {
     struct Run { size_t end; char value; };
@@ -30,7 +30,7 @@ struct PairMatrix {
     }
 
     void row(Model &m, size_t i, size_t start, size_t step, double *out) {
-        if (!m.x2_gain || m.capped_wgd != capped || i >= profiles.size() || start <= i || !step)
+        if (m.capped_wgd != capped || i >= profiles.size() || start <= i || !step)
             throw std::runtime_error("Invalid pair matrix job");
         const auto &x = profiles[i];
         for (size_t j = start; j < profiles.size(); j += step) {
@@ -40,7 +40,7 @@ struct PairMatrix {
             size_t a = 0, b = 0;
             while (a < x.size()) {
                 const auto &l = x[a], &r = y[b];
-                append_column(parts, l.value, r.value, true);
+                append_column(parts, l.value, r.value, bool(m.passes));
                 if (l.end <= r.end) ++a;
                 if (r.end <= l.end) ++b;
             }

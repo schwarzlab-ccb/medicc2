@@ -328,6 +328,9 @@ inline bool feasible(const Primitives &parts, const std::string &x, const std::s
                      int k, int j, int budget, const std::vector<Estimate<Table>> &suffix,
                      Trial trial = Trial::Full) {
     const auto &ops = maps(parts);
+    // For ordinary A, the final L,G are the entire allowed block.
+    // Full search still has no work or per-column trial limit.
+    const Trial layout = parts.segmental ? trial : Trial::Units;
     // Keep the new short trials small. Like the older pre-WGD trials,
     // a work stop here only means that we must try a broader search.
     const bool pre_wgd = trial == Trial::LastA || trial == Trial::LastASA;
@@ -335,8 +338,8 @@ inline bool feasible(const Primitives &parts, const std::string &x, const std::s
     std::vector<Layer> a(stages * (k + j + 2) + 1), b(a.size());
     bool px = x.find('0') == std::string::npos, py = y.find('0') == std::string::npos;
     for (auto *v : {a.data(), b.data()}) {
-        for (int h = (k + 1) * stages - 1; h >= 0; --h) (v++)->setup(ops, h, k, true, px, py, trial);
-        for (int h = 0; h < (j + 1) * stages; ++h) (v++)->setup(ops, h, j, false, py, px, trial);
+        for (int h = (k + 1) * stages - 1; h >= 0; --h) (v++)->setup(ops, h, k, true, px, py, layout);
+        for (int h = 0; h < (j + 1) * stages; ++h) (v++)->setup(ops, h, j, false, py, px, layout);
     }
     for (auto &t : a) t.zero();
     Link root{0, 0};

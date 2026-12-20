@@ -6,6 +6,29 @@ number inside instead of adding one. Enable it with `--x2-gain` or
 `Model(ModelConfig(x2_gain=True))` from `medicc.fstengine`. Keep the flag off for the stock model. Rebuild the engine
 (or reinstall the package) after checking out this code. A new loader accepts the extra option. The original C entry point remains available.
 
+## Shared search for the default model
+
+With the flag off, each block is exactly **A**. The only active stages in
+the interval search are L and G. D still occurs between successive blocks,
+so the branch choices are A, A D A and A D A D A. Keeping only the two
+unit stages is important. Disabling the S operations alone would leave
+extra passes through L and G.
+
+The matrix uses merged run boundaries for both modes. Common zero bins
+can be omitted in a scalar pair score by restoring the free parent at zero
+and carrying open intervals through that bin. Ancestral joins still keep
+every column and all tied parents. The ordinary top-down pass keeps the
+OpenFST choice between equally good child profiles. Directed event
+histories also retain their original implementation.
+
+The ordinary projection stores inactive stages as identities. Its cache
+is separate from the segmental cache and distinguishes capped and
+uncapped WGD. In the decision diagram the last L,G of each block form
+the complete ordinary search, with no witness-only work limit. Older
+model files lacking the segmental primitive retain the OpenFST fallback.
+Rebuild the native library together with the Python scheduler before
+using this implementation.
+
 ## What one pass means
 
 - A applies LOH-aware losses followed by unit gains.
