@@ -28,6 +28,7 @@
 #include "search.hpp"
 #include "bounds.hpp"
 #include "pass_messages.hpp"
+#include "scoring.hpp"
 
 
 
@@ -212,6 +213,34 @@ static Vec concatenate(const std::vector<Vec> &pieces) {
     return out;
 }
 
+// Trimmed acceptors have fixed word length. A single path cannot branch,
+// even into two arcs that immediately lead to the same next state.
+static bool single_word(const Message &m) {
+    if (m.fst.NumStates() != m.length + 1) return false;
+    for (int s = 0; s < m.fst.NumStates(); ++s)
+        if (m.fst.NumArcs(s) > 1) return false;
+    return true;
+}
+
+// For fixed children, scalar chromosome scores can exclude a whole WGD
+// choice before we construct any of its ancestor graphs. Keep equality:
+// several choices may realize the same genome-wide optimum.
+static double refine_join_bound(Model &m, const Chromosomes &words, const std::vector<int> &order,
+                                std::vector<ChromosomeBounds> &bounds, int branch, double lower, double best) {
+    for (int i : order) {
+        // Even at equality, a loose chromosome bound can hide a losing
+        // WGD choice. Prove it before building the full traceback.
+        if (lower > best) break;
+        auto &cost = bounds[i].lower[branch];
+        if (cost == bounds[i].upper[branch]) continue;
+        const auto &[x, y] = words[i];
+        double other = lower - cost;
+        cost = fixed(m, x, y, branch / 3, branch % 3, false, best - other);
+        lower = other + cost;
+    }
+    return lower;
+}
+
 // Bottom-up: the language of all minimum-cost common ancestors of l and r
 // Tries every WGD count pair (k, j); each WGD costs 1, charged once per genome
 static Message join(Model &m, const Message &l, const Message &r) {
@@ -231,9 +260,24 @@ static Message join(Model &m, const Message &l, const Message &r) {
     Vec combined; // union of the languages of every (k, j) that ties the best cost
     bool multiple = false;
     auto [branches, best] = branch_order(m, bounds, false);
+    Chromosomes words;
+    if (m.x2_gain && best >= 6 && single_word(l) && single_word(r)) {
+        // Only the scalar bounds can drop shared zeros and repeated columns.
+        // Preserve the original piece order for traceback. The scalar solver
+        // sorts its own copy and includes the WGD charge exactly once.
+        words = score_pieces(example_word(l.fst), example_word(r.fst), true);
+        if (best > branches.front().first) {
+            auto ranked = words;
+            best = score_chromosomes(m, ranked, false, nullptr);
+        }
+    }
     for (auto [lower, branch]: branches) {
         if (lower > best)
             continue;
+        if (!words.empty()) {
+            lower = refine_join_bound(m, words, order, bounds, branch, lower, best);
+            if (lower > best) continue;
+        }
         int k = branch / 3, j = branch % 3;
         double total = k + j, remaining = lower - total;
         std::vector<Vec> chromosomes(parts.size());

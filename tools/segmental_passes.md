@@ -242,16 +242,19 @@ absolute boundary cost is symmetric, so swapping both endpoints puts
 the desired costs next to each other in memory. A large product of
 child states can skip an optional bound without dropping a path.
 
-For a join of two fixed words with no WGD, `pass_suffix.hpp` builds
-a reverse diagram for budgets from eight to eighteen events on at most
-128 distinct runs. It retains initial losses on both arms because a
+For a segmental join of two fixed words with at most one WGD across
+both arms, `pass_suffix.hpp` builds a reverse diagram for budgets from
+6 to 25 local events on at most 128 runs. The arm with a WGD carries
+an extra B block. The query reads the left arm's blocks and stages in
+reverse order and the right arm's in forward order, with the doubling
+between blocks. It retains initial losses on both arms because a
 fixed prefix can carry either loss into the suffix. At each cut it
 bounds the remaining cost by minimizing the suffix cost plus the
 absolute change from the prefix counts. Repeated observations can be
 omitted in this bound by the triangle inequality. They stay in the
 forward search so an optimal parent can still change at any position.
-Only the forward search records tied parent words. If the index reaches
-its memory threshold the remaining cuts use the regular forward search.
+Only the forward search records tied parent words. Once the index passes
+three million nodes, the remaining cuts use the regular forward search.
 
 The search tests integer budgets in increasing order. Small forward and
 reverse beams can establish feasibility by finding a concrete path. Extra
@@ -331,6 +334,17 @@ subtree cost. The bound uses a constant or pointwise ancestor, so
 repeating identical aligned columns simply extends the same events.
 Only these example profiles are shortened. The exact search keeps the
 original columns, including potential breakpoints inside a constant run.
+
+For segmental gains, when both children have a single possible word,
+the scalar pair solver can give the exact genome-wide optimum before
+traceback. Below an initial upper bound of six events we skip this extra
+work. Otherwise we compute the genome-wide score only if the initial
+bounds disagree. For each remaining WGD count pair we refine uncertain
+chromosome costs, starting with short pieces. Even if the lower bounds
+already sum to the optimum, one underestimate can hide a losing WGD
+choice. We rule it out as soon as the sum exceeds the optimum. All WGD
+choices that can tie still undergo traceback on the original child
+messages. Only scalar scoring drops shared zeros or combines repeated bins.
 
 With zero WGDs, a zero-cost path copies its input. If one child has just
 one possible word for a piece and the other accepts it, that word is the

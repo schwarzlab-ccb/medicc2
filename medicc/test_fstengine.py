@@ -907,8 +907,8 @@ def test_passes_treebench_high_rate_histories():
     (True, "22277361X", "55547008X", ("33336112X", "33347222X", "33358112X", "33358222X")),
 ])
 def test_passes_reverse_bound_preserves_ties(capped, x, y, parents):
-    # The unrestricted forward solver enumerated these optimal parents at
-    # the first budget where the reverse bound is used. Include repeated
+    # The unrestricted forward solver enumerated these optimal parents
+    # with a budget of eight local events. Include repeated
     # observations, simultaneous losses and a trailing separator.
     with Model(ModelConfig(x2_gain=True, capped_wgd=capped, no_wgd=True)) as model:
         left, right = model.string(x), model.string(y)
@@ -919,6 +919,62 @@ def test_passes_reverse_bound_preserves_ties(capped, x, y, parents):
         joined.close()
         left.close()
         right.close()
+
+
+@pytest.mark.parametrize("capped,x,y,cost,parents", [
+    (True, "4318268", "5255254", 7, ("2214134", "2225244", "3325244", "3336354")),
+    (False, "4082756", "0886323", 8, ("1132323", "1243323")),
+])
+def test_passes_reverse_bound_with_one_wgd(capped, x, y, cost, parents):
+    # Ten independent 2/1 chromosomes force a WGD on the first arm.
+    # The forward search without a one-WGD reverse bound found these ties.
+    # Swapping the children places the extra block on the other arm.
+    with Model(ModelConfig(x2_gain=True, capped_wgd=capped)) as model:
+        a, b = x + 'X2' * 10, y + 'X1' * 10
+        for first, second in [(a, b), (b, a)]:
+            model.clear()
+            left, right = model.string(first), model.string(second)
+            joined = model.join(left, right)
+            assert joined.offset == cost
+            for prefix in parents:
+                parent = prefix + 'X1' * 10
+                assert model.resolve(parent, joined) == (parent, cost)
+            assert model.resolve('1' * len(x) + 'X1' * 10, joined)[1] > cost
+            for message in (joined, left, right):
+                message.close()
+
+
+def test_passes_fixed_join_rejects_apparent_wgd_ties():
+    # An independent three-bin interval oracle gives costs 3 + 6 + 7
+    # without WGD. Every other WGD choice costs at least 17, even though
+    # some lower bounds initially tie. All 6 * 4 * 2 parents must survive.
+    with Model(ModelConfig(x2_gain=True)) as model:
+        left, right = model.string('855X218X260'), model.string('548X240X418')
+        joined = model.join(left, right)
+        assert joined.offset == 16
+        for a in ('524', '525', '544', '545', '555', '655'):
+            for b in ('211', '212', '221', '222'):
+                for c in ('412', '422'):
+                    parent = f'{a}X{b}X{c}'
+                    assert model.resolve(parent, joined) == (parent, 16)
+        for message in (joined, left, right):
+            message.close()
+
+
+def test_passes_fixed_join_keeps_wgd_ties_and_columns():
+    # The first two parents use one WGD on the right. The other four
+    # use none. Shared zeros and repeated bins must survive scalar pruning.
+    with Model(ModelConfig(x2_gain=True)) as model:
+        a, b = 'X2X3X7X6XX00110X1X1X', 'X4X4X8X6XX00000X0X0X'
+        left, right = model.string(a), model.string(b)
+        joined = model.join(left, right)
+        assert joined.offset == model.score(a, b) == 6
+        for prefix in ('2X2X7X3', '2X3X7X3', '2X3X7X6', '2X3X8X6', '2X4X7X6', '2X4X8X6'):
+            parent = 'X' + prefix + 'XX00110X1X1X'
+            assert model.resolve(parent, joined) == (parent, 6)
+        assert model.resolve('X2X2X8X6XX00110X1X1X', joined)[1] > 6
+        for message in (joined, left, right):
+            message.close()
 
 
 def test_passes_pair_plateaus_and_common_zeros():

@@ -11,13 +11,13 @@ struct ReverseSuffix {
     struct Cut {
         std::vector<diagram::Layer> states;
         diagram::Link root;
+        int left_stages = 0, right_stages = 0;
         bool fits(const Key &a, const Key &b, int room) const {
             if (root.cost > room) return false;
-            int query[2 * stages];
-            for (int h = 0; h < stages; ++h) {
-                query[stages - 1 - h] = active(a, h);
-                query[stages + h] = active(b, h);
-            }
+            // Two arms plus at most one extra B block across a WGD.
+            int query[3 * stages];
+            for (int h = 0; h < left_stages; ++h) query[left_stages - 1 - h] = active(a, h);
+            for (int h = 0; h < right_stages; ++h) query[left_stages + h] = active(b, h);
             return states[0].fits(root.id, query, room - root.cost);
         }
     };
@@ -30,7 +30,7 @@ struct ReverseSuffix {
     }
     ReverseSuffix(const Primitives &parts, const std::vector<int> &lm, const std::vector<int> &rm,
                   int k, int j, bool directed, int budget) {
-        if (!parts.segmental || k || j || directed || budget < 8 || budget > 18 || lm.empty()) return;
+        if (!parts.segmental || k + j > 1 || directed || budget < 6 || budget > 25 || lm.empty()) return;
         const int n = int(lm.size()) - (lm.back() == X_BIT);
         auto single = [](int m) { return m > 0 && m < X_BIT && !(m & (m - 1)); };
         for (int i = 0; i < n; ++i)
@@ -54,11 +54,14 @@ struct ReverseSuffix {
         size_t nodes = 0;
         auto create = [&]() -> Cut & {
             auto &c = cuts.emplace_back();
-            c.states.resize(2 * stages + 1);
-            for (int h = 0; h < 2 * stages; ++h) {
+            c.left_stages = (k + 1) * stages;
+            c.right_stages = (j + 1) * stages;
+            c.states.resize(c.left_stages + c.right_stages + 1);
+            for (int h = 0; h < c.left_stages + c.right_stages; ++h) {
                 auto &layer = c.states[h];
-                int stage = h < stages ? stages - 1 - h : h - stages;
-                layer.setup(ops, stage, 0, h < stages, false, false, diagram::Trial::Full);
+                bool backwards = h < c.left_stages;
+                int stage = backwards ? c.left_stages - 1 - h : h - c.left_stages;
+                layer.setup(ops, stage, backwards ? k : j, backwards, false, false, diagram::Trial::Full);
                 layer.preserve_losses();
             }
             return c;
@@ -74,7 +77,7 @@ struct ReverseSuffix {
             if (i && lm[i] == lm[i - 1] && rm[i] == rm[i - 1]) continue;
             // A partial index is useful too. All unindexed positions
             // retain the standard forward search.
-            if (nodes > 600000 || cuts.size() > 128) return;
+            if (nodes > 3000000 || cuts.size() > 128) return;
             auto &c = create();
             auto &old = cuts[cuts.size() - 2];
             auto &tail = forward.tails[forward.index[cuts.size() - 2][0]];

@@ -11,7 +11,6 @@
 #include "astar.hpp" // make_graph
 #include "pair_filter.hpp" // make_pair_graph
 #include "search.hpp"
-#include "messages.hpp"
 #include "passes.hpp"
 #include "pass_pair.hpp"
 #include "bounds.hpp"
@@ -68,7 +67,7 @@ struct PairScores {
 
 // The score with the WGD choice FIXED: one chromosome piece, exactly k (left) and j (right) WGDs.
 // Returns the exact cost without the WGD charge, or infinity if it costs more than cap (not cached then).
-// score() minimizes this over all (k, j) and adds k + j. Only score() calls it; never used by join/resolve.
+// score() minimizes this over all (k, j) and adds k + j. Fixed-word joins also use it to tighten bounds.
 //   directed = false: K(x, y), pair graph + A*    directed = true: T(x -> y), make_graph + Dijkstra
 static double fixed(Model &m, const std::string &x, const std::string &y, int k, int j, bool directed, double cap,
                     PairScores *shared = nullptr) {
@@ -302,10 +301,15 @@ static double score_chromosomes(Model &m, Chromosomes &chromosomes, bool directe
     return best;
 }
 
-static double score(Model &m, const std::string &x, const std::string &y, bool directed, int *wgd_count = nullptr) {
+static Chromosomes score_pieces(const std::string &x, const std::string &y, bool drop_zeros) {
     compatible(x, y);
     Chromosomes chromosomes(1);
     for (size_t i = 0; i < x.size(); ++i)
-        append_column(chromosomes, x[i], y[i], m.passes && !directed);
+        append_column(chromosomes, x[i], y[i], drop_zeros);
+    return chromosomes;
+}
+
+static double score(Model &m, const std::string &x, const std::string &y, bool directed, int *wgd_count = nullptr) {
+    auto chromosomes = score_pieces(x, y, m.passes && !directed);
     return score_chromosomes(m, chromosomes, directed, wgd_count);
 }
